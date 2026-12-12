@@ -1055,7 +1055,8 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_format: str='', response_schema: Any=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
+	def build_response_format( self, response_format: str='', response_schema: Any=None,
+		modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
 		"""Build the Interactions response format.
 
 		Purpose:
