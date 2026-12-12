@@ -108,13 +108,11 @@ if st.session_state.gemini_api_key == '':
 	default = cfg.GEMINI_API_KEY
 	if default:
 		st.session_state.gemini_api_key = default
-		os.environ[ 'GEMINI_API_KEY' ] = default
 
 if st.session_state.google_api_key == '':
 	default = cfg.GOOGLE_API_KEY
 	if default:
 		st.session_state.google_api_key = default
-		os.environ[ 'GOOGLE_API_KEY' ] = default
 
 if st.session_state.google_cse_id == '':
 	default = cfg.GOOGLE_CSE_ID
@@ -138,7 +136,6 @@ if st.session_state.google_cloud_project_id == '':
 	default = cfg.GOOGLE_CLOUD_PROJECT_ID
 	if default:
 		st.session_state.google_cloud_project_id = default
-		os.environ[ 'GOOGLE_CLOUD_PROJECT_ID' ] = default
 
 if 'mode' not in st.session_state or st.session_state[ 'mode' ] is None:
 	st.session_state[ 'mode' ] = 'Text'
@@ -1080,6 +1077,46 @@ def display_value( val: Any ) -> str:
 			pass
 		return "—"
 
+def display_grounding_sources( sources: List[ Dict[ str, Any ] ] ) -> None:
+	"""Present attribution alongside the associated answer.
+
+	Purpose:
+		Display provider suggestions separately from source excerpts on initial and repeat renders.
+
+	Args:
+		sources (List[Dict[str, Any]]): Grounding records for one completed interaction.
+
+	Returns:
+		None: Renders attribution in the existing response area.
+	"""
+	try:
+		throw_if( 'sources', sources )
+		citations = [ ]
+		for source in sources:
+			if source[ 'type' ] == 'google_search_result' and source[ 'metadata' ].get( 'search_suggestions' ):
+				st.html( source[ 'metadata' ][ 'search_suggestions' ] )
+			elif source[ 'type' ] == 'place_citation' and source[ 'url' ]:
+				st.markdown( f"Google Maps · [{source[ 'title' ]}]({source[ 'url' ]})" )
+			else:
+				citations.append( source )
+		if citations:
+			with st.expander( label='Grounding Sources', icon='🔎', expanded=False, width='stretch' ):
+				for source in citations:
+					title = source[ 'title' ] or source[ 'url' ] or source[ 'files_id' ]
+					if source[ 'url' ]:
+						st.markdown( f"- [{title}]({source[ 'url' ]})" )
+					elif title:
+						st.markdown( f'- {title}' )
+					if source[ 'snippet' ]:
+						st.caption( source[ 'snippet' ] )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'app'
+		exception.cause = 'Text'
+		exception.method = 'display_grounding_sources( sources: List[ Dict[ str, Any ] ] ) -> None'
+		Logger( ).write( exception )
+		raise exception
+
 def resolve_gemini_api_key( ) -> Optional[ str ]:
 	"""Resolve gemini api key.
     
@@ -1091,48 +1128,20 @@ def resolve_gemini_api_key( ) -> Optional[ str ]:
     Returns:
         Result produced by the operation.
     """
-	session_key = st.session_state.get( "gemini_api_key" )
-	if session_key:
-		return session_key
-	
-	cfg_key = getattr( cfg, "GOOGLE_API_KEY", None )
-	if cfg_key:
-		return cfg_key
-	
-	return os.environ.get( "GOOGLE_API_KEY" )
+	return (st.session_state.get( 'gemini_api_key' ) or st.session_state.get( 'google_api_key' )
+		or cfg.GEMINI_API_KEY or cfg.GOOGLE_API_KEY)
 
 def apply_gemini_runtime_config( ) -> None:
-	"""Apply gemini runtime config.
-    
-    Purpose:
-        Supports the Jeni Streamlit application by executing the apply gemini runtime config
-        workflow. The function coordinates local state, input validation, and downstream helper
-        calls needed by the surrounding application mode.
-    """
-	key = resolve_gemini_api_key( )
-	if key:
-		os.environ[ "GEMINI_API_KEY" ] = key
-		os.environ[ "GOOGLE_API_KEY" ] = key
-	
-	for env_name in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT",
-		"GOOGLE_CLOUD_PROJECT_ID",
-		"GOOGLE_CLOUD_LOCATION"):
-		os.environ.pop( env_name, None )
-	
-	for attr_name in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT",
-		"GOOGLE_CLOUD_PROJECT_ID", "GOOGLE_CLOUD_LOCATION"):
-		try:
-			setattr( cfg, attr_name, None )
-		except Exception as _logged_exception:
-			try:
-				error = Error( _logged_exception )
-				error.module = 'app'
-				error.cause = 'apply_gemini_runtime_config'
-				error.method = 'apply_gemini_runtime_config(  )'
-				Logger( ).write( error )
-			except Exception:
-				pass
-			pass
+	"""Bind configuration to the current Streamlit execution.
+
+	Purpose:
+		Keep session overrides separate from process credentials and Cloud Storage defaults.
+
+	Returns:
+		None: Updates the current execution context.
+	"""
+	cfg.SESSION_GEMINI_KEY.set( resolve_gemini_api_key( ) )
+	cfg.SESSION_PROJECT.set( st.session_state.get( 'google_cloud_project_id' ) or cfg.GOOGLE_CLOUD_PROJECT_ID )
 
 # ----------- RESPONSE/CHAT UTILITIES ------------
 
@@ -1853,14 +1862,13 @@ def route_document_query( prompt: str ) -> str:
 			if context:
 				context = context[ :-1 ]
 		
-		apply_gemini_runtime_config( )
 		chat = Chat( )
 		response = chat.generate_text( prompt=user_input, model=model, number=1,
-			temperature=temperature, top_p=top_p, top_k=top_k, frequency=frequency_penalty,
-			presence=presence_penalty, max_tokens=max_tokens, stops=stops,
+			temperature=temperature, top_p=top_p, top_k=0, frequency=0,
+			presence=0, max_tokens=max_tokens, stops=stops,
 			instruct=system_instructions, response_format=response_format, tools=[ ],
 			tool_choice=None, reasoning=reasoning, modalities=modalities,
-			media_resolution=media_resolution, context=context, content='', urls=[ ], max_urls=0,
+			media_resolution='', context=context, content='', urls=[ ], max_urls=0,
 			response_schema='', safety_profile='', file_search_store_names=[ ], stream=False,
 			stream_handler=None )
 		
@@ -4415,7 +4423,6 @@ with st.sidebar:
 		
 		if google_key:
 			st.session_state.google_api_key = google_key
-			os.environ[ 'GOOGLE_API_KEY' ] = google_key
 		
 		gemini_key = st.text_input( 'Gemini API Key', type='password',
 			value=st.session_state.gemini_api_key or '',
@@ -4423,7 +4430,6 @@ with st.sidebar:
 		
 		if gemini_key:
 			st.session_state.gemini_api_key = gemini_key
-			os.environ[ 'GEMINI_API_KEY' ] = gemini_key
 		
 		googlemaps_key = st.text_input( 'Google Maps API Key', type='password',
 			value=st.session_state.googlemaps_api_key or '',
@@ -4447,7 +4453,6 @@ with st.sidebar:
 		
 		if google_cloud_project_id:
 			st.session_state.google_cloud_project_id = google_cloud_project_id
-			os.environ[ 'GOOGLE_CLOUD_PROJECT_ID' ] = google_cloud_project_id
 		
 		google_cloud_location = st.text_input( 'Google Cloud Location', type='password',
 			value=st.session_state.google_cloud_location or '',
@@ -4456,6 +4461,8 @@ with st.sidebar:
 		if google_cloud_location:
 			st.session_state.google_cloud_location = google_cloud_location
 			os.environ[ 'GOOGLE_CLOUD_LOCATION' ] = google_cloud_location
+
+apply_gemini_runtime_config( )
 
 # ======================================================================================
 # TEXT MODE
@@ -4555,15 +4562,15 @@ if mode == 'Text':
 				# ---------- Media Resolution ------------
 				with model_c4:
 					text_media_resolution = st.selectbox( label='Resolution',
-						options=list( text.media_options ), key='text_media_resolution',
+						options=list( text.media_options ), disabled=True, key='text_media_resolution',
 						help='Optional. Requested media resolution for supported outputs.',
 						index=None, placeholder='Options' )
 				
 				# ---------- Number/Candidates ------------
 				with model_c5:
 					text_number = st.slider( label='Candidates', min_value=0, max_value=50, step=1,
-						help='Optional. Upper limit on the responses returned by the model',
-						key='text_number' )
+						help='Interactions returns one candidate.',
+						disabled=True, key='text_number' )
 				
 				st.button( label='Reset', key='text_model_reset', width='stretch',
 					on_click=reset_text_model_settings, icon='🔄' )
@@ -4587,19 +4594,19 @@ if mode == 'Text':
 				# ---------- Top-K ------------
 				with prm_c3:
 					text_top_k = st.slider( label='Top K', min_value=0, max_value=20, step=1,
-						help=cfg.TOP_K, key='text_top_k' )
+						help=cfg.TOP_K, disabled=True, key='text_top_k' )
 				
 				# ---------- Frequency ------------
 				with prm_c4:
 					text_frequency_penalty = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, help=cfg.FREQUENCY_PENALTY,
-						key='text_frequency_penalty' )
+						disabled=True, key='text_frequency_penalty' )
 				
 				# ---------- Presence ------------
 				with prm_c5:
 					text_presence_penalty = st.slider( label='Presence Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, help=cfg.PRESENCE_PENALTY,
-						key='text_presence_penalty' )
+						disabled=True, key='text_presence_penalty' )
 				
 				st.button( label='Reset', key='text_inference_reset', width='stretch',
 					on_click=reset_text_inference_settings, icon='🔄' )
@@ -4700,14 +4707,15 @@ if mode == 'Text':
 		
 		if st.session_state.get( 'text_messages' ) is not None:
 			for msg in st.session_state.text_messages:
-				self_avatar = cfg.JENI if msg.get( 'role' ) == 'assistant' else ''
+				self_avatar = cfg.JENI if msg.get( 'role' ) == 'assistant' else None
 				with st.chat_message( msg.get( 'role', 'assistant' ), avatar=self_avatar ):
 					st.markdown( msg.get( 'content', '' ) )
+					if msg.get( 'sources' ):
+						display_grounding_sources( msg[ 'sources' ] )
 		
 		prompt = st.chat_input( 'Jeni Generate …' )
 		if prompt is not None and str( prompt ).strip( ):
 			prompt = str( prompt ).strip( )
-			apply_gemini_runtime_config( )
 			st.session_state.text_messages.append( { 'role': 'user', 'content': prompt, } )
 			
 			with st.chat_message( 'assistant', avatar=cfg.JENI ):
@@ -4716,11 +4724,19 @@ if mode == 'Text':
 					stream_buffer: List[ str ] = [ ]
 					stream_placeholder = st.empty( )
 					
-					def _on_stream_chunk( chunk: str ) -> None:
-						if chunk is None:
+					def on_stream_chunk( chunk: str ) -> None:
+						"""Update the text placeholder when a stream fragment arrives.
+
+						Args:
+							chunk (str): Text delta from the current interaction.
+
+						Returns:
+							None: Renders the accumulated response.
+						"""
+						if not chunk:
 							return
 						
-						stream_buffer.append( str( chunk ) )
+						stream_buffer.append( chunk )
 						stream_placeholder.markdown( ''.join( stream_buffer ) + '▌' )
 					
 					try:
@@ -4755,12 +4771,12 @@ if mode == 'Text':
 							str( modality ).strip( ) ]
 						
 						response = text.generate_text( prompt=prompt, model=selected_text_model,
-							number=st.session_state.get( 'text_number' ),
+							number=1,
 							temperature=st.session_state.get( 'text_temperature' ),
 							top_p=st.session_state.get( 'text_top_percent' ),
-							top_k=st.session_state.get( 'text_top_k' ),
-							frequency=st.session_state.get( 'text_frequency_penalty' ),
-							presence=st.session_state.get( 'text_presence_penalty' ),
+							top_k=0,
+							frequency=0,
+							presence=0,
 							max_tokens=st.session_state.get( 'text_max_tokens' ),
 							stops=derived_text_stops,
 							instruct=st.session_state.get( 'text_system_instructions' ),
@@ -4768,7 +4784,7 @@ if mode == 'Text':
 							tools=derived_text_tools, tool_choice=None,
 							reasoning=st.session_state.get( 'text_reasoning' ),
 							modalities=derived_text_modalities,
-							media_resolution=st.session_state.get( 'text_media_resolution' ),
+							media_resolution='',
 							context=structured_context,
 							content=st.session_state.get( 'text_content' ), urls=derived_text_urls,
 							max_urls=st.session_state.get( 'text_max_urls' ),
@@ -4776,7 +4792,7 @@ if mode == 'Text':
 							safety_profile=st.session_state.get( 'text_safety_profile' ),
 							file_search_store_names=[ ],
 							stream=st.session_state.get( 'text_stream', False ),
-							stream_handler=_on_stream_chunk if st.session_state.get( 'text_stream',
+							stream_handler=on_stream_chunk if st.session_state.get( 'text_stream',
 								False ) else None )
 					
 					except Exception as exc:
@@ -4794,30 +4810,12 @@ if mode == 'Text':
 						
 						grounding_sources = text.get_grounding_sources( )
 						
+						st.session_state.last_sources = grounding_sources
 						if grounding_sources:
-							st.session_state.last_sources = grounding_sources
-							
-							with st.expander( label='Grounding Sources', icon='🔎', expanded=False,
-									width='stretch' ):
-								for source in grounding_sources:
-									title = (source.get( 'title', '' ) or source.get( 'url',
-										'' ) or source.get( 'files_id', '' ))
-									
-									url = source.get( 'url', '' )
-									snippet = source.get( 'snippet', '' )
-									
-									if url:
-										st.markdown( f'- [{title}]({url})' )
-									elif title:
-										st.markdown( f'- {title}' )
-									
-									if snippet:
-										st.caption( snippet )
-						else:
-							st.session_state.last_sources = [ ]
-						
+							display_grounding_sources( grounding_sources )
+
 						st.session_state.text_messages.append(
-							{ 'role': 'assistant', 'content': response_text, } )
+							{ 'role': 'assistant', 'content': response_text, 'sources': grounding_sources } )
 						
 						st.session_state[ 'text_gemini_history' ] = (
 							text.get_structured_history( ))
@@ -5066,8 +5064,8 @@ elif mode == 'Images':
 				with resp_c2:
 					st.slider( label='Candidates', min_value=1, max_value=8,
 						value=int( st.session_state.get( 'image_number', 1 ) ), step=1,
-						help='Optional. Upper bound on generated image candidates.',
-						key='image_number' )
+						help='Interactions returns one candidate.',
+						disabled=True, key='image_number' )
 					
 					image_number = st.session_state.get( 'image_number', 1 )
 				
@@ -5227,7 +5225,7 @@ elif mode == 'Images':
 								
 								result = image.generate( prompt=generation_prompt,
 									model=image_model, aspect=image_aspect_ratio,
-									number=image_number, temperature=image_temperature,
+									number=1, temperature=image_temperature,
 									top_p=image_top_percent, max_tokens=image_max_tokens,
 									resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
@@ -5302,7 +5300,7 @@ elif mode == 'Images':
 								append_image_message( 'user', analysis_prompt )
 								
 								analysis_result = image.analyze( prompt=analysis_prompt,
-									path=analysis_path, model=image_model, number=image_number,
+									path=analysis_path, model=image_model, number=1,
 									temperature=image_temperature, top_p=image_top_percent,
 									max_tokens=image_max_tokens,
 									instruct=st.session_state.get( 'image_system_instructions',
@@ -5377,7 +5375,7 @@ elif mode == 'Images':
 								
 								edit_result = image.edit( prompt=edit_prompt, path=edit_path,
 									model=image_model, aspect=image_aspect_ratio,
-									number=image_number, temperature=image_temperature,
+									number=1, temperature=image_temperature,
 									top_p=image_top_percent, max_tokens=image_max_tokens,
 									resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
@@ -5629,8 +5627,8 @@ elif mode == 'Audio':
 					mime_type=st.session_state.get( 'audio_format' ),
 					temperature=st.session_state.get( 'audio_temperature' ),
 					top_p=st.session_state.get( 'audio_top_percent' ),
-					frequency=st.session_state.get( 'audio_frequency_penalty' ),
-					presence=st.session_state.get( 'audio_presence_penalty' ),
+					frequency=0,
+					presence=0,
 					max_tokens=st.session_state.get( 'audio_max_tokens' ),
 					start_time=st.session_state.get( 'audio_start_time' ),
 					end_time=st.session_state.get( 'audio_end_time' ), instruct=instructions )
@@ -5641,8 +5639,8 @@ elif mode == 'Audio':
 					mime_type=st.session_state.get( 'audio_format' ),
 					temperature=st.session_state.get( 'audio_temperature' ),
 					top_p=st.session_state.get( 'audio_top_percent' ),
-					frequency=st.session_state.get( 'audio_frequency_penalty' ),
-					presence=st.session_state.get( 'audio_presence_penalty' ),
+					frequency=0,
+					presence=0,
 					max_tokens=st.session_state.get( 'audio_max_tokens' ),
 					start_time=st.session_state.get( 'audio_start_time' ),
 					end_time=st.session_state.get( 'audio_end_time' ), instruct=instructions )
@@ -5688,8 +5686,8 @@ elif mode == 'Audio':
 				format=st.session_state.get( 'audio_format' ), voice=selected_voice,
 				temperature=st.session_state.get( 'audio_temperature' ),
 				top_p=st.session_state.get( 'audio_top_percent' ),
-				frequency=st.session_state.get( 'audio_frequency_penalty' ),
-				presense=st.session_state.get( 'audio_presence_penalty' ),
+				frequency=0,
+				presense=0,
 				max_tokens=st.session_state.get( 'audio_max_tokens' ),
 				instruct=build_audio_instructions( ) )
 		except Exception as e:
@@ -5739,8 +5737,7 @@ elif mode == 'Audio':
 					elif audio_task == 'Text-to-Speech':
 						model_options = list( tts.model_options )
 					else:
-						model_options = [ 'gemini-3-flash-preview', 'gemini-2.0-flash',
-							'gemini-2.5-flash-preview-tts' ]
+						model_options = list( tts.model_options )
 					
 					if model_options:
 						audio_model = st.selectbox( label='Model', options=model_options,
@@ -5799,12 +5796,12 @@ elif mode == 'Audio':
 				
 				with prm_c2:
 					audio_freq = st.slider( label='Frequency Penalty',
-						key='audio_frequency_penalty', min_value=-2.0, max_value=2.0, step=0.01,
+						disabled=True, key='audio_frequency_penalty', min_value=-2.0, max_value=2.0, step=0.01,
 						help=cfg.FREQUENCY_PENALTY )
 				
 				with prm_c3:
 					audio_presence = st.slider( label='Presence Penalty',
-						key='audio_presence_penalty', min_value=-2.0, max_value=2.0, step=0.01,
+						disabled=True, key='audio_presence_penalty', min_value=-2.0, max_value=2.0, step=0.01,
 						help=cfg.PRESENCE_PENALTY )
 				
 				with prm_c4:
@@ -5867,7 +5864,6 @@ elif mode == 'Audio':
 							width='stretch' ):
 						with st.spinner( f'{audio_task}ing…' ):
 							try:
-								apply_gemini_runtime_config( )
 								tmp_path = save_temp( uploaded )
 								
 								if not tmp_path:
@@ -5911,7 +5907,6 @@ elif mode == 'Audio':
 						width='stretch' ):
 					with st.spinner( 'Synthesizing speech…' ):
 						try:
-							apply_gemini_runtime_config( )
 							audio_bytes = run_text_to_speech( tts_text )
 							
 							if audio_bytes is None:
@@ -5963,7 +5958,6 @@ elif mode == 'Audio':
 							width='stretch' ):
 						with st.spinner( f'{audio_task}ing recording…' ):
 							try:
-								apply_gemini_runtime_config( )
 								if not record_path:
 									raise ValueError( 'The recorded audio could not be prepared.' )
 								
@@ -6071,7 +6065,6 @@ elif mode == 'Audio':
 				with st.chat_message( 'assistant', avatar=cfg.JENI ):
 					with st.spinner( 'Synthesizing speech…' ):
 						try:
-							apply_gemini_runtime_config( )
 							audio_bytes = run_text_to_speech( audio_prompt )
 							if audio_bytes is None:
 								raise ValueError(
@@ -6205,10 +6198,9 @@ elif mode == 'Embedding':
 			
 			# ---------  Dimensions --------
 			with emb_c3:
-				st.slider( label='Dimensions', min_value=0, max_value=2048,
-					value=int( st.session_state.get( 'embeddings_dimensions', 0 ) ), step=1,
+				st.select_slider( label='Dimensions', options=[ 0, *range( 128, 3073 ) ],
 					key='embeddings_dimensions',
-					help='Optional. Zero uses the model default dimensionality.', width='stretch' )
+					help='Choose 128–3072 dimensions. Zero uses the model default.', width='stretch' )
 				
 				embeddings_dimensions = st.session_state.get( 'embeddings_dimensions', 0 )
 			
@@ -6469,7 +6461,7 @@ elif mode == 'Document Q&A':
 				with llm_c5:
 					media_options = list( docqna.media_options )
 					set_media_resolution = st.selectbox( label='Media Resolution',
-						options=media_options, key='docqna_media_resolution', help=cfg.REASONING,
+						options=media_options, disabled=True, key='docqna_media_resolution', help=cfg.REASONING,
 						index=None, placeholder='Options' )
 					
 					media_resolution = st.session_state[ 'docqna_media_resolution' ]
@@ -6504,7 +6496,7 @@ elif mode == 'Document Q&A':
 					set_docqna_freq = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0,
 						value=float( st.session_state.get( 'docqna_frequency_penalty', 0.0 ) ),
-						step=0.01, help=cfg.FREQUENCY_PENALTY, key='docqna_frequency_penalty' )
+						step=0.01, help=cfg.FREQUENCY_PENALTY, disabled=True, key='docqna_frequency_penalty' )
 					
 					docqna_fequency = st.session_state[ 'docqna_frequency_penalty' ]
 				
@@ -6513,7 +6505,7 @@ elif mode == 'Document Q&A':
 					set_docqna_presence = st.slider( label='Presense Penalty', min_value=-2.0,
 						max_value=2.0,
 						value=float( st.session_state.get( 'docqna_presence_penalty', 0.0 ) ),
-						step=0.01, help=cfg.PRESENCE_PENALTY, key='docqna_presence_penalty' )
+						step=0.01, help=cfg.PRESENCE_PENALTY, disabled=True, key='docqna_presence_penalty' )
 					
 					docqna_presence = st.session_state[ 'docqna_presence_penalty' ]
 				
@@ -6531,7 +6523,7 @@ elif mode == 'Document Q&A':
 				with prm_c5:
 					set_docqna_topk = st.slider( label='Top K', min_value=0, max_value=20,
 						value=int( st.session_state.get( 'docqna_top_k', 0 ) ), step=1,
-						help=cfg.TOP_K, key='docqna_top_k' )
+						help=cfg.TOP_K, disabled=True, key='docqna_top_k' )
 					
 					docqna_top_k = st.session_state[ 'docqna_top_k' ]
 				
@@ -6555,7 +6547,7 @@ elif mode == 'Document Q&A':
 					set_docqna_number = st.slider( label='Candidates', min_value=0, max_value=50,
 						value=int( st.session_state.get( 'docqna_number', 0 ) ), step=1,
 						help='Optional. Upper limit on the responses returned by the model',
-						key='docqna_number' )
+						disabled=True, key='docqna_number' )
 					
 					docqna_number = st.session_state[ 'docqna_number' ]
 				
@@ -6775,7 +6767,7 @@ elif mode == 'Files':
 	files_messages = st.session_state.get( 'files_messages', [ ] )
 	
 	for key in [ 'files_domains', 'files_stops', 'files_includes', 'files_messages', ]:
-		if key in st.session_state:
+		if key not in st.session_state:
 			st.session_state[ key ] = [ ]
 	# ------------------------------------------------------------------
 	# Main Chat UI
@@ -6830,7 +6822,7 @@ elif mode == 'Files':
 				with llm_c5:
 					set_files_presence = st.slider( label='Presense Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, help=cfg.PRESENCE_PENALTY,
-						key='files_presence_penalty' )
+						disabled=True, key='files_presence_penalty' )
 					
 					files_presence = st.session_state[ 'files_presence_penalty' ]
 				
@@ -6838,7 +6830,7 @@ elif mode == 'Files':
 				with llm_c6:
 					set_files_freq = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, help=cfg.FREQUENCY_PENALTY,
-						key='files_frequency_penalty' )
+						disabled=True, key='files_frequency_penalty' )
 					
 					files_fequency = st.session_state[ 'files_frequency_penalty' ]
 				
@@ -6925,7 +6917,7 @@ elif mode == 'Files':
 					set_files_number = st.slider( label='Number', min_value=0, max_value=50,
 						value=int( st.session_state.get( 'files_number', 0 ) ), step=1,
 						help='Optional. Upper limit on the responses returned by the model',
-						key='files_number' )
+						disabled=True, key='files_number' )
 					
 					files_number = st.session_state[ 'files_number' ]
 				
@@ -6999,100 +6991,53 @@ elif mode == 'Files':
 		with fls_c1:
 			if st.button( 'List Files' ):
 				try:
-					list_method = None
-					if hasattr( files, 'list' ):
-						list_method = getattr( files, 'list' )
-						files_resp = list_method( )
-						rows = [ ]
-						files_list = (files_resp.data if hasattr( files_resp,
-							'data' ) else files_resp if isinstance( files_resp, list ) else [ ])
-						
-						for f in files_list:
-							if isinstance( f, str ):
-								rows.append( { 'id': f, 'filename': f, 'files_purpose': '', } )
-							elif isinstance( f, dict ):
-								name = (f.get( 'name' ) or f.get( 'id' ) or f.get(
-									'filename' ) or f.get( 'display_name' ) or '')
-								rows.append( { 'id': str( name ), 'filename': str( name ),
-									'files_purpose': str( f.get( 'files_purpose', '' ) ), } )
-							else:
-								name = (getattr( f, 'name', None ) or getattr( f, 'id',
-									None ) or getattr( f, 'filename', None ) or getattr( f,
-									'display_name', None ) or '')
-								rows.append( { 'id': str( name ), 'filename': str( name ),
-									'files_purpose': str( getattr( f, 'files_purpose', '' ) ), } )
-						
-						st.session_state.files_table = rows
+					files_resp = files.list_files( )
+					rows = [ { 'id': item.name, 'filename': item.display_name or item.name,
+						'files_purpose': item.mime_type } for item in files_resp ]
+					st.session_state.files_table = rows
 				
 				except Exception as exc:
-					st.session_state.files_table = None
 					st.error( f'List files failed: {exc}' )
 			
 			files_list = st.session_state.get( 'files_table', [ ] )
 			if files_list:
-				file_ids = [ ]
-				
-				for row in files_list:
-					if isinstance( row, dict ):
-						value = (row.get( 'id' ) or row.get( 'filename' ) or row.get(
-							'name' ) or row.get( 'display_name' ))
-					elif isinstance( row, str ):
-						value = row
-					else:
-						value = (getattr( row, 'name', None ) or getattr( row, 'id',
-							None ) or getattr( row, 'filename', None ) or getattr( row,
-							'display_name', None ))
-					
-					if value:
-						file_ids.append( str( value ) )
-				
-				file_ids = sorted( set( file_ids ) )
+				file_ids = sorted( row[ 'id' ] for row in files_list if isinstance( row, dict ) and row[ 'id' ].startswith( 'files/' ) )
 				
 				sel = st.selectbox( label='Select File to Delete', options=file_ids, index=None,
 					placeholder='Options' )
 				
 				if st.button( 'Delete File' ):
-					del_fn = None
-					for name in ('delete_file', 'delete', 'files_delete'):
-						if hasattr( files, name ):
-							del_fn = getattr( files, name )
-							break
-					
-					if not del_fn:
-						st.warning( 'No delete function found on chat object.' )
+					if not sel:
+						st.warning( 'Select a Gemini file.' )
 					else:
 						with st.spinner( 'Deleting file...' ):
 							try:
-								res = del_fn( sel )
+								res = files.delete( sel )
+								st.session_state.files_table = [ row for row in files_list if row[ 'id' ] != sel ]
 								st.success( f'Delete result: {res}' )
 							except Exception as exc:
 								st.error( f'Delete failed: {exc}' )
 		
 		with fls_c2:
-			list_method = None
-			if hasattr( files, 'list' ):
-				list_method = getattr( files, 'list' )
-			
 			uploaded_file = st.file_uploader( 'Upload file (server-side via Files API)',
 				type=[ 'pdf', 'txt', 'md', 'docx', 'png', 'jpg', 'jpeg', ], )
 			
-			if uploaded_file:
+			if uploaded_file is None:
+				st.session_state.pop( 'files_upload_token', None )
+			elif uploaded_file.file_id != st.session_state.get( 'files_upload_token' ):
 				tmp_path = save_temp( uploaded_file )
-				upload_fn = None
-				for name in ('upload_file', 'upload', 'files_upload'):
-					if hasattr( files, name ):
-						upload_fn = getattr( files, name )
-						break
-				
-				if not upload_fn:
-					st.warning( 'No upload function found on chat object.' )
+				if not tmp_path:
+					st.warning( 'The uploaded file could not be prepared.' )
 				else:
 					with st.spinner( 'Uploading to Files API...' ):
 						try:
-							fid = upload_fn( tmp_path )
+							fid = files.upload( tmp_path, name=uploaded_file.name ).name
+							st.session_state[ 'files_upload_token' ] = uploaded_file.file_id
 							st.success( f'Uploaded; file id: {fid}' )
 						except Exception as exc:
 							st.error( f"Upload failed: {exc}" )
+						finally:
+							Path( tmp_path ).unlink( missing_ok=True )
 		
 		st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 		
@@ -7105,7 +7050,23 @@ elif mode == 'Files':
 		
 		if prompt := st.chat_input( 'Ask a question about the files' ):
 			st.session_state.files_messages.append( { 'role': 'user', 'content': prompt } )
-			response = route_document_query( prompt )
+			if not st.session_state.get( 'files_model' ) or uploaded_file is None:
+				st.warning( 'Select a model and attach the file to query.' )
+				st.session_state.files_messages.pop( )
+				st.stop( )
+			tmp_path = save_temp( uploaded_file )
+			try:
+				response = files.search( prompt=prompt, filepath=tmp_path,
+					model=st.session_state[ 'files_model' ], temperature=st.session_state.get( 'files_temperature' ),
+					top_p=st.session_state.get( 'files_top_percent' ), max_tokens=st.session_state.get( 'files_max_tokens' ),
+					stops=[ item.strip( ) for item in st.session_state.get( 'files_stops_input', '' ).split( ',' ) if item.strip( ) ],
+					instruct=st.session_state.get( 'files_system_instructions' ) )
+			except Error as exception:
+				st.error( f'File query failed: {exception.info}' )
+				st.stop( )
+			finally:
+				if tmp_path:
+					Path( tmp_path ).unlink( missing_ok=True )
 			st.session_state.files_messages.append( { 'role': 'assistant', 'content': response } )
 			st.rerun( )
 		
@@ -7367,10 +7328,9 @@ elif mode == 'File Search Stores':
 			tool_choice = str( st.session_state.get( 'stores_tool_choice', '', ) or '' ).strip( )
 			
 			stream = bool( st.session_state.get( 'stores_stream', False ) )
-			apply_gemini_runtime_config( )
-			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=number,
-				temperature=temperature, top_p=top_p, top_k=0, frequency=frequency_penalty,
-				presence=presence_penalty, max_tokens=max_tokens, stops=[ ],
+			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=1,
+				temperature=temperature, top_p=top_p, top_k=0, frequency=0,
+				presence=0, max_tokens=max_tokens, stops=[ ],
 				instruct=system_instructions, response_format=response_format,
 				tools=[ 'file_search' ], tool_choice=tool_choice or None, reasoning=reasoning,
 				modalities=[ 'text' ], media_resolution='', context=context, content='', urls=[ ],
@@ -7387,7 +7347,7 @@ elif mode == 'File Search Stores':
 			structured_history = chat.get_structured_history( )
 			st.session_state[ 'stores_input' ] = (
 				structured_history if structured_history else [ ])
-			update_counters( getattr( chat, 'response', None ) )
+			update_counters( chat.response )
 			return response_text
 		except Exception as e:
 			exception = Error( e )
@@ -7431,7 +7391,7 @@ elif mode == 'File Search Stores':
 				with model_c3:
 					stores_number = st.slider( label='Candidates', min_value=1, max_value=8,
 						value=max( 1, int( st.session_state.get( 'stores_number', 1 ) or 1 ) ),
-						step=1, key='stores_number',
+						step=1, disabled=True, key='stores_number',
 						help=('Maximum number of candidate responses requested '
 						      'from the model.') )
 				
@@ -7454,12 +7414,12 @@ elif mode == 'File Search Stores':
 				
 				with inference_c3:
 					stores_frequency = st.slider( label='Frequency Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, key='stores_frequency_penalty',
+						max_value=2.0, step=0.01, disabled=True, key='stores_frequency_penalty',
 						help=cfg.FREQUENCY_PENALTY )
 				
 				with inference_c4:
 					stores_presence = st.slider( label='Presence Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, key='stores_presence_penalty',
+						max_value=2.0, step=0.01, disabled=True, key='stores_presence_penalty',
 						help=cfg.PRESENCE_PENALTY )
 				
 				st.button( label='Reset', key='stores_inference_reset', icon='🔄', width='stretch',
@@ -7515,8 +7475,7 @@ elif mode == 'File Search Stores':
 					else:
 						try:
 							result = searcher.create( str( new_store_name ).strip( ) )
-							created_name = (getattr( result, 'name', None ) or str(
-								new_store_name ).strip( ))
+							created_name = result.name
 							
 							st.success( f'Created File Search Store: {created_name}' )
 						except Exception as e:
@@ -7527,7 +7486,11 @@ elif mode == 'File Search Stores':
 							Logger( ).write( exception )
 							st.error( f'Create store failed: {exception.info}' )
 			
-			store_map = getattr( searcher, 'collections', None )
+			try:
+				store_map = searcher.refresh_collections( )
+			except Error as exception:
+				store_map = { }
+				st.error( f'Unable to list stores: {exception.info}' )
 			store_options: List[ Tuple[ str, str ] ] = [ ]
 			if isinstance( store_map, dict ):
 				store_options = [ (str( name ), str( identifier )) for name, identifier in
@@ -7567,11 +7530,9 @@ elif mode == 'File Search Stores':
 							else:
 								try:
 									store_result = searcher.retrieve( store_id=active_store_id )
-									st.write( 'Name:', getattr( store_result, 'name', '—' ) )
-									st.write( 'Files:',
-										getattr( store_result, 'file_counts', '—' ) )
-									
-									usage_bytes = getattr( store_result, 'usage_bytes', 0 )
+									st.write( 'Name:', store_result.name )
+									st.write( 'Files:', store_result.active_documents_count or 0 )
+									usage_bytes = store_result.size_bytes or 0
 									st.write( 'Size (MB):',
 										round( float( usage_bytes or 0 ) / 1_048_576, 2 ) )
 								
@@ -7617,30 +7578,28 @@ elif mode == 'File Search Stores':
 		# ------------------------------------------------------------------
 		with stores_right:
 			st.caption( 'Upload File' )
-			uploaded_file = st.file_uploader( label='Upload file (server-side via Files API)',
+			uploaded_file = st.file_uploader( label='Upload file (index in selected store)',
 				type=[ 'pdf', 'txt', 'md', 'docx', 'png', 'jpg', 'jpeg', ],
 				key='stores_file_uploader' )
 			if uploaded_file is not None:
-				tmp_path = save_temp( uploaded_file )
-				upload_function = None
-				for method_name in ('upload_file', 'upload', 'files_upload'):
-					if hasattr( searcher, method_name ):
-						upload_function = getattr( searcher, method_name )
-						break
-				
-				if upload_function is None:
-					st.warning( 'No upload function was found on FileSearch.' )
-				
-				elif not tmp_path:
+				active_store_id = st.session_state.get( 'stores_id' )
+				if active_store_id not in store_lookup:
+					st.warning( 'Select a File Search Store first.' )
+				elif not uploaded_file.size:
 					st.warning( 'The uploaded file could not be prepared.' )
 				
 				else:
 					if st.button( label='Upload File', icon='📤', key='stores_upload_file',
 							width='stretch' ):
-						with st.spinner( 'Uploading to the Files API…' ):
+						with st.spinner( 'Indexing the selected document…' ):
 							try:
-								file_identifier = upload_function( tmp_path )
-								st.success( f'Uploaded file:  {file_identifier}' )
+								tmp_path = save_temp( uploaded_file )
+								try:
+									file_identifier = searcher.upload( tmp_path, active_store_id, uploaded_file.name )
+								finally:
+									if tmp_path:
+										Path( tmp_path ).unlink( missing_ok=True )
+								st.success( f'Indexed document: {file_identifier}' )
 							except Exception as e:
 								exception = Error( e )
 								exception.module = 'app'
@@ -8000,10 +7959,9 @@ elif mode == 'Google Cloud Buckets':
 			reasoning = str( st.session_state.get( 'bucket_reasoning', '', ) or '' ).strip( )
 			tool_choice = str( st.session_state.get( 'bucket_tool_choice', '', ) or '' ).strip( )
 			stream = bool( st.session_state.get( 'bucket_stream', False, ) )
-			apply_gemini_runtime_config( )
-			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=number,
-				temperature=temperature, top_p=top_p, top_k=0, frequency=frequency_penalty,
-				presence=presence_penalty, max_tokens=max_tokens, stops=[ ],
+			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=1,
+				temperature=temperature, top_p=top_p, top_k=0, frequency=0,
+				presence=0, max_tokens=max_tokens, stops=[ ],
 				instruct=combined_instructions, response_format=response_format, tools=[ ],
 				tool_choice=tool_choice or None, reasoning=reasoning, modalities=[ 'text' ],
 				media_resolution='', context=context, content='', urls=[ ], max_urls=0,
@@ -8018,7 +7976,7 @@ elif mode == 'Google Cloud Buckets':
 				raise ValueError( 'Gemini returned an empty Google Cloud Buckets response.' )
 	
 			st.session_state[ 'bucket_input' ] = chat.get_structured_history( )
-			update_counters( getattr( chat, 'response', None ) )
+			update_counters( chat.response )
 			return response_text
 		except Exception as e:
 			exception = Error( e )
@@ -8062,7 +8020,7 @@ elif mode == 'Google Cloud Buckets':
 				with model_c3:
 					bucket_number = st.slider( label='Candidates', min_value=1, max_value=8,
 						value=max( 1, int( st.session_state.get( 'bucket_number', 1 ) or 1 ) ),
-						step=1, key='bucket_number', help='Maximum number of candidate '
+						step=1, disabled=True, key='bucket_number', help='Maximum number of candidate '
 						                                  'responses.' )
 				
 				st.button( label='Reset', key='bucket_model_reset', icon='🔄', width='stretch',
@@ -8084,12 +8042,12 @@ elif mode == 'Google Cloud Buckets':
 				
 				with inference_c3:
 					bucket_frequency = st.slider( label='Frequency Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, key='bucket_frequency_penalty',
+						max_value=2.0, step=0.01, disabled=True, key='bucket_frequency_penalty',
 						help=cfg.FREQUENCY_PENALTY )
 				
 				with inference_c4:
 					bucket_presence = st.slider( label='Presence Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, key='bucket_presence_penalty',
+						max_value=2.0, step=0.01, disabled=True, key='bucket_presence_penalty',
 						help=cfg.PRESENCE_PENALTY )
 				
 				st.button( label='Reset', key='bucket_inference_reset', icon='🔄', width='stretch',
@@ -8143,9 +8101,8 @@ elif mode == 'Google Cloud Buckets':
 						st.warning( 'Enter a Cloud Bucket Name.' )
 					else:
 						try:
-							result = searcher.create( bucket=str( new_bucket_name ).strip( ) )
-							created_name = (getattr( result, 'name', None ) or str(
-								new_bucket_name ).strip( ))
+							result = searcher.create_bucket( bucket=new_bucket_name )
+							created_name = result.name
 							
 							st.success( f'Created Cloud Bucket: {created_name}' )
 						
@@ -8153,14 +8110,19 @@ elif mode == 'Google Cloud Buckets':
 							exception = Error( e )
 							exception.module = 'app'
 							exception.cause = 'Cloud Bucket creation'
-							exception.method = ('searcher.create( bucket: str )')
+							exception.method = ('searcher.create_bucket( bucket: str )')
 							Logger( ).write( exception )
 							st.error( f'Create bucket failed: {exception.info}' )
 			
 			# ----------------------------------------------------------
 			# Container - Retrieve and Delete Bucket
 			# ----------------------------------------------------------
-			bucket_map = getattr( searcher, 'collections', None )
+			bucket_map = searcher.collections.copy( )
+			try:
+				for bucket_name in searcher.list_buckets( ):
+					bucket_map[ bucket_name ] = bucket_name
+			except Error as exception:
+				st.warning( f'Unable to list project buckets: {exception.info}' )
 			bucket_options: List[ Tuple[ str, str ] ] = [ ]
 			if isinstance( bucket_map, dict ):
 				bucket_options = [ (str( name ), str( identifier )) for name, identifier in
@@ -8197,11 +8159,10 @@ elif mode == 'Google Cloud Buckets':
 								st.warning( 'No Cloud Bucket Selected.' )
 							else:
 								try:
-									bucket_result = searcher.retrieve( bucket=active_bucket_id )
-									st.write( 'Name:', getattr( bucket_result, 'name', '—' ) )
-									st.write( 'Location:', getattr( bucket_result, 'location', '—' ) )
-									st.write( 'Storage Class:',
-										getattr( bucket_result, 'storage_class', '—' ) )
+									bucket_result = searcher.retrieve_bucket( active_bucket_id.partition( '/' )[ 0 ] )
+									st.write( 'Name:', bucket_result.name )
+									st.write( 'Location:', bucket_result.location )
+									st.write( 'Storage Class:', bucket_result.storage_class )
 								
 								except Exception as e:
 									exception = Error( e )
@@ -8214,7 +8175,7 @@ elif mode == 'Google Cloud Buckets':
 					
 					with action_c2:
 						if st.button( label='Delete Cloud Bucket', icon='❌', key='bucket_delete',
-								width='stretch' ):
+								disabled='/' in (st.session_state.get( 'bucket_id' ) or ''), width='stretch' ):
 							active_bucket_id = str(
 								st.session_state.get( 'bucket_id', '' ) or '' ).strip( )
 							
@@ -8222,7 +8183,7 @@ elif mode == 'Google Cloud Buckets':
 								st.warning( 'No Cloud Bucket Selected.' )
 							else:
 								try:
-									searcher.delete( bucket=active_bucket_id, force=True )
+									searcher.delete_bucket( active_bucket_id )
 									
 									st.session_state[ 'bucket_id' ] = ''
 									
@@ -8236,8 +8197,7 @@ elif mode == 'Google Cloud Buckets':
 									exception = Error( e )
 									exception.module = 'app'
 									exception.cause = ('Cloud Bucket deletion')
-									exception.method = ('searcher.delete( '
-									                    'store_id: str )')
+									exception.method = 'searcher.delete_bucket( bucket: str )'
 									Logger( ).write( exception )
 									st.error( f'Delete failed: {exception.info}' )
 				
@@ -8254,17 +8214,10 @@ elif mode == 'Google Cloud Buckets':
 				key='bucket_file_uploader' )
 			
 			if uploaded_file is not None:
-				tmp_path = save_temp( uploaded_file )
-				upload_function = None
-				for method_name in ('upload_file', 'upload', 'files_upload'):
-					if hasattr( searcher, method_name ):
-						upload_function = getattr( searcher, method_name )
-						break
-				
-				if upload_function is None:
-					st.warning( 'No upload function was found on CloudBuckets.' )
-				
-				elif not tmp_path:
+				active_bucket_id = st.session_state.get( 'bucket_id' )
+				if active_bucket_id not in bucket_lookup:
+					st.warning( 'Select a Cloud Bucket first.' )
+				elif not uploaded_file.size:
 					st.warning( 'The uploaded file could not be prepared.' )
 				
 				else:
@@ -8272,7 +8225,14 @@ elif mode == 'Google Cloud Buckets':
 							width='stretch' ):
 						with st.spinner( 'Uploading to Google Cloud Storage…' ):
 							try:
-								file_identifier = upload_function( tmp_path )
+								bucket_name, separator, prefix = active_bucket_id.partition( '/' )
+								object_name = prefix + separator + Path( uploaded_file.name ).name
+								tmp_path = save_temp( uploaded_file )
+								try:
+									file_identifier = searcher.upload( tmp_path, bucket_name, object_name ).name
+								finally:
+									if tmp_path:
+										Path( tmp_path ).unlink( missing_ok=True )
 								st.success( f'Uploaded file: {file_identifier}' )
 							
 							except Exception as e:
@@ -8452,7 +8412,7 @@ elif mode == 'Prompt Engineering':
 				st.rerun( )
 		with p2:
 			st.markdown(
-				f'Page **{st.session_state.pe_page}** of **{total_pages}** — {total_rows:, } prompts' )
+				f'Page **{st.session_state.pe_page}** of **{total_pages}** — {total_rows:,} prompts' )
 		with p3:
 			if st.button( 'Next ▶', disabled=st.session_state.pe_page >= total_pages,
 					width='stretch', key='pe_next' ):
@@ -9102,7 +9062,8 @@ _mode_to_model_key = { 'Text': 'text_model', 'Images': 'image_model', 'Audio': '
 
 provider_val = st.session_state.get( 'provider', 'Gemini' )
 mode_val = mode or '—'
-active_model = st.session_state.get( _mode_to_model_key.get( mode, '' ), None )
+model_key = _mode_to_model_key.get( mode )
+active_model = st.session_state.get( model_key ) if model_key else None
 right_parts = [ ]
 if active_model is not None:
 	right_parts.append( f'Model: {active_model}' )

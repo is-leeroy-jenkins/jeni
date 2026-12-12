@@ -56,7 +56,7 @@ chat = Chat()
 
 response = chat.generate_text(
     prompt="Explain the difference between budget authority, obligations, and outlays.",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash-lite",
     temperature=0.2,
     max_tokens=1000,
 )
@@ -73,7 +73,7 @@ chat = Chat()
 
 response = chat.generate_text(
     prompt="Summarize the risks of operating under a continuing resolution.",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash-lite",
     temperature=0.2,
     max_tokens=1200,
     instruct=(
@@ -103,7 +103,7 @@ urls = chat.build_urls(
 
 response = chat.generate_text(
     prompt="Using the provided references, summarize the role of OMB and Treasury in federal budget execution.",
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash-lite",
     temperature=0.2,
     max_tokens=1200,
     urls=urls,
@@ -119,7 +119,7 @@ from gemini import Chat
 
 chat = Chat()
 
-tools = chat.get_supported_tools("gemini-2.5-flash")
+tools = chat.get_supported_tools("gemini-3.5-flash-lite")
 
 print(tools)
 ```
@@ -143,7 +143,7 @@ image = images.generate(
         "Create a dark-themed software architecture diagram for a Streamlit application "
         "that uses Gemini wrappers, SQLite persistence, document retrieval, and Google Cloud services."
     ),
-    model="gemini-2.5-flash-image",
+    model="gemini-3.1-flash-image",
     aspect="16:9",
     resolution="1K",
     response_modalities="image",
@@ -169,7 +169,7 @@ analysis = images.analyze(
         "unclear relationships, and improvements for a technical audience."
     ),
     path="docs/images/jeni-architecture.png",
-    model="gemini-2.5-flash-image",
+    model="gemini-3.1-flash-image",
     response_modalities="text",
 )
 
@@ -190,7 +190,7 @@ edited = images.edit(
         "and keep the diagram suitable for MkDocs documentation."
     ),
     path="docs/images/jeni-architecture.png",
-    model="gemini-2.5-flash-image",
+    model="gemini-3.1-flash-image",
     aspect="16:9",
     resolution="1K",
     response_modalities="image",
@@ -229,6 +229,13 @@ print(vector[:10])
 
 #### Create embeddings for multiple text chunks
 
+Choose 128 through 3072 dimensions or leave the setting at zero for the model default.
+For Embedding 2, Jeni formats the retrieval instruction in each input and sends one
+content object per chunk. The original strings remain unchanged. Embedding 001 uses
+the SDK task field instead. A count or dimension mismatch stops the update before
+the app replaces its saved chunks and vectors. Embed queries with the same model and
+dimension as the indexed documents. Keep collections from different models separate.
+
 ```python
 from gemini import Embeddings
 
@@ -242,7 +249,8 @@ chunks = [
 
 vectors = embeddings.create(
     text=chunks,
-    model="gemini-embedding-001",
+    model="gemini-embedding-2",
+    dimensions=768,
     task_type="RETRIEVAL_DOCUMENT",
     title="Federal Budget Terms",
 )
@@ -266,7 +274,7 @@ tts = TTS()
 
 audio_bytes = tts.create_speech(
     text="Jeni is ready to support text, image, audio, document, and data workflows.",
-    model="gemini-2.5-flash-preview-tts",
+    model="gemini-3.8-flash-tts",
     voice="Kore",
     format="audio/wav",
 )
@@ -285,7 +293,7 @@ tts = TTS()
 output_path = tts.create_speech(
     text="This is a generated audio briefing from Jeni.",
     filepath="outputs/jeni-briefing.wav",
-    model="gemini-2.5-flash-preview-tts",
+    model="gemini-3.8-flash-tts",
     voice="Kore",
     format="audio/wav",
     instruct="Read in a calm, professional briefing tone.",
@@ -309,7 +317,7 @@ transcription = Transcription()
 
 text = transcription.transcribe(
     path="samples/audio/meeting.wav",
-    model="gemini-3-flash-preview",
+    model="gemini-3.6-flash",
     language="English",
     mime_type="audio/wav",
     temperature=0.2,
@@ -327,7 +335,7 @@ transcription = Transcription()
 
 text = transcription.transcribe(
     path="samples/audio/meeting.wav",
-    model="gemini-3-flash-preview",
+    model="gemini-3.6-flash",
     language="English",
     mime_type="audio/wav",
     start_time=30.0,
@@ -352,7 +360,7 @@ translation = Translation()
 
 translated_text = translation.translate(
     path="samples/audio/spanish-briefing.wav",
-    model="gemini-3-flash-preview",
+    model="gemini-3.6-flash",
     language="English",
     source="Spanish",
     mime_type="audio/wav",
@@ -370,7 +378,7 @@ translation = Translation()
 
 translated_text = translation.translate(
     path="samples/audio/french-briefing.wav",
-    model="gemini-3-flash-preview",
+    model="gemini-3.6-flash",
     language="English",
     source="French",
     mime_type="audio/wav",
@@ -430,7 +438,7 @@ summary = files.summarize(
         "deadlines, risks, and recommended follow-up actions."
     ),
     filepath="samples/documents/policy.pdf",
-    model="gemini-2.0-flash",
+    model="gemini-3.6-flash",
     temperature=0.2,
     max_tokens=1500,
 )
@@ -448,7 +456,7 @@ files = Files()
 answer = files.search(
     prompt="Find every section that discusses auditability, internal controls, or reporting requirements.",
     filepath="samples/documents/policy.pdf",
-    model="gemini-2.0-flash",
+    model="gemini-3.6-flash",
     temperature=0.2,
     max_tokens=1500,
 )
@@ -456,7 +464,16 @@ answer = files.search(
 print(answer)
 ```
 
+#### List Gemini uploads
+
+Use `Files().list_files()` to enumerate temporary Gemini uploads. Pass the returned
+`name` to `retrieve` or `delete`. Files uploaded specifically for transcription or
+translation are released when the operation ends.
+
 #### List configured cloud-backed files
+
+The legacy `Files.list()` method continues to return Cloud Storage object names
+under the configured regulations prefix. These names cannot be used as Gemini file IDs.
 
 ```python
 from gemini import Files
@@ -502,6 +519,21 @@ store = stores.create(
 print(store)
 ```
 
+#### Index a document in a store
+
+Select an existing store in **File Search Stores**, then select the local file and
+click **Upload File**. Wait for the indexed document identifier before asking a question.
+If polling times out after five minutes, check the store before uploading again.
+The remote operation may still be running.
+
+```python
+from gemini import FileSearch
+
+stores = FileSearch()
+document = stores.upload("samples/documents/policy.pdf", "fileSearchStores/example-store-id")
+print(document)
+```
+
 #### Retrieve a file-search store
 
 ```python
@@ -536,6 +568,13 @@ print(deleted)
 ### CloudBuckets
 
 The `CloudBuckets` class wraps Google Cloud Storage bucket workflows.
+
+#### Bucket operations
+
+Use `list_buckets()`, `create_bucket(bucket)` and `retrieve_bucket(bucket)` for
+bucket resources. Use `delete_bucket(bucket)` only for an empty bucket. Selecting a
+prefix routes uploaded objects under that prefix and disables bucket deletion.
+Bucket chat receives the selected name and identifier only.
 
 #### List bucket contents
 
@@ -617,7 +656,7 @@ summary = files.summarize(
         "and recommended actions."
     ),
     filepath="samples/documents/policy.pdf",
-    model="gemini-2.0-flash",
+    model="gemini-3.6-flash",
     temperature=0.2,
     max_tokens=1500,
 )
@@ -628,7 +667,7 @@ briefing = chat.generate_text(
         "Background, Key Findings, Risks, and Recommended Actions sections.\n\n"
         f"{summary}"
     ),
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash-lite",
     temperature=0.2,
     max_tokens=1500,
 )
@@ -656,7 +695,8 @@ embeddings = Embeddings()
 
 vectors = embeddings.create(
     text=chunks,
-    model="gemini-embedding-001",
+    model="gemini-embedding-2",
+    dimensions=768,
     task_type="RETRIEVAL_DOCUMENT",
     title="Program Controls Reference",
 )
@@ -683,7 +723,7 @@ analysis = images.analyze(
         "flow are clear."
     ),
     path="docs/images/jeni-architecture.png",
-    model="gemini-2.5-flash-image",
+    model="gemini-3.1-flash-image",
     response_modalities="text",
 )
 
@@ -830,7 +870,7 @@ through the `gemini.Transcription`, `gemini.Translation`, and `gemini.TTS` class
 
 1. Select **Audio** mode.
 2. Choose the **Transcribe** workflow.
-3. Upload a supported audio file, such as WAV, MP3, AIFF, AAC, OGG, or FLAC.
+3. Upload a supported audio file, such as WAV, MP3, M4A, AAC, OGG, or FLAC.
 4. Select the expected language or leave it on automatic detection.
 5. Optionally provide a start time and end time to transcribe only part of the file.
 6. Submit the transcription request.
@@ -980,7 +1020,7 @@ file-backed prompt workflows.
 
 1. Select **Files** mode.
 
-2. Upload or select a document.
+2. Choose the Files model and attach a document.
 
 3. Enter a summary prompt such as:
 
@@ -997,7 +1037,7 @@ file-backed prompt workflows.
 
 1. Select **Files** mode.
 
-2. Upload or select the document to search.
+2. Choose the Files model and attach the document to search. Keep the attachment in place while asking questions.
 
 3. Enter a targeted question, for example:
 
@@ -1011,6 +1051,10 @@ file-backed prompt workflows.
 5. Review the response and supporting references.
 
 
+
+The Files chat uses the attached document, independently of Document Q&A. The upload
+is sent once per attachment. Questions use the attachment as inline input. Use File
+Search Stores for persistent indexing or files above the inline size limit.
 
 ### File Search Stores Mode
 

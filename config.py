@@ -22,6 +22,7 @@ Contact:
     Terry Eppler, terryeppler@gmail.com or eppler.terry@epa.gov.
 """
 import os
+from contextvars import ContextVar
 from typing import Optional, List, Dict
 import multiprocessing
 import re
@@ -171,6 +172,8 @@ def get_text( name: str, default: str ) -> str:
 # ---------------- API KEYS ------------------
 GEOCODING_API_KEY = os.getenv( 'GEOCODING_API_KEY' )
 GOOGLEMAPS_API_KEY = os.getenv( 'GOOGLEMAPS_API_KEY' )
+SESSION_GEMINI_KEY: ContextVar[ Optional[ str ] ] = ContextVar( 'jeni_gemini_key', default=None )
+SESSION_PROJECT: ContextVar[ Optional[ str ] ] = ContextVar( 'jeni_project', default=None )
 GEMINI_API_KEY = os.getenv( 'GEMINI_API_KEY' )
 GOOGLE_API_KEY = os.getenv( 'GOOGLE_API_KEY' )
 GOOGLE_CSE_ID = os.getenv( 'GOOGLE_CSE_ID' )
@@ -228,15 +231,9 @@ GEMINI_MODES = [ 'Text',
                  'Data Management',
                  'Data Export' ]
 
-GEMINI_GENERATION = [ 'gemini-2.5-flash-image',
-                      'gemini-3.1-flash-image-preview', ]
-
-GEMINI_ANALYSIS = [ 'gemini-2.5-flash-image',
-                    'gemini-3.1-flash-image-preview', ]
-
-GEMINI_EDITING = [ 'gemini-2.5-flash-image',
-                   'gemini-3-pro-image-preview',
-                   'gemini-3.1-flash-image-preview' ]
+GEMINI_GENERATION = [ 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image', 'gemini-3-pro-image' ]
+GEMINI_ANALYSIS = GEMINI_GENERATION.copy( )
+GEMINI_EDITING = GEMINI_GENERATION.copy( )
 
 # -------- DEFINITIONS -------------------
 TEMPERATURE = r'''Optional. A number between 0 and 2. Higher values like 0.8 will make the output

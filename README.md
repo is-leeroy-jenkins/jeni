@@ -535,7 +535,7 @@ from gemini import Chat
 chat = Chat()
 response = chat.generate_text(
     prompt="Explain how random forests reduce overfitting.",
-    model="gemini-2.0-flash"
+    model="gemini-3.6-flash"
 )
 
 print(response)
@@ -549,7 +549,7 @@ from gemini import Embeddings
 embedding = Embeddings()
 vectors = embedding.create(
     text=["Federal budget execution requires accurate obligations tracking."],
-    model="text-embedding-004",
+    model="gemini-embedding-2",
     task_type="RETRIEVAL_DOCUMENT"
 )
 
@@ -564,7 +564,7 @@ from gemini import Images
 images = Images()
 result = images.generate(
     prompt="A clean technical diagram of a retrieval augmented generation pipeline.",
-    model="gemini-2.5-flash-image-preview"
+    model="gemini-3.1-flash-image"
 )
 
 print(result)
@@ -578,7 +578,7 @@ from gemini import Transcription
 transcriber = Transcription()
 text = transcriber.transcribe(
     "audio/meeting.m4a",
-    model="gemini-2.0-flash"
+    model="gemini-3.6-flash"
 )
 
 print(text)
@@ -592,7 +592,7 @@ from gemini import TTS
 tts = TTS()
 audio_bytes = tts.create_speech(
     "Hello from Jeni.",
-    model="gemini-2.5-flash-preview-tts",
+    model="gemini-3.8-flash-tts",
     voice="Kore"
 )
 
