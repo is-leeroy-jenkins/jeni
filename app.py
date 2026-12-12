@@ -5111,6 +5111,7 @@ elif mode == 'Images':
 					border=True, gap='xxsmall' )
 				
 				selected_image_model = str( image_model or image.model ).strip( )
+				image.model = selected_image_model
 				supports_image_size = image.supports_image_size( selected_image_model )
 				supports_grounding = image.supports_search_grounding( selected_image_model )
 				supports_image_search = image.supports_image_search( selected_image_model )
