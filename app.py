@@ -552,7 +552,7 @@ if 'docqna_input' not in st.session_state:
 	st.session_state[ 'docqna_input' ] = ''
 
 if 'docqna_stops' not in st.session_state:
-	st.session_state[ 'docqna_stops' ] = [ ]
+	st.session_state[ 'docqna_stops' ] = ''
 
 if 'docqna_modalities' not in st.session_state:
 	st.session_state[ 'docqna_modalities' ] = [ ]
@@ -598,8 +598,6 @@ if 'docqna_multi_mode' not in st.session_state:
 if 'uploaded' not in st.session_state:
 	st.session_state[ 'uploaded' ] = [ ]
 
-if 'active_docs' not in st.session_state:
-	st.session_state[ 'active_docs' ] = [ ]
 
 if 'doc_bytes' not in st.session_state:
 	st.session_state[ 'doc_bytes' ] = { }
@@ -1231,50 +1229,51 @@ def normalize_text( text: str ) -> str:
 	
 	return text
 
-def chunk_text( text: str, max_tokens: int = 400 ) -> list[ str ]:
-	"""Chunk text.
-    
-    Purpose:
-        Supports the Jeni Streamlit application by executing the chunk text workflow. The
-        function coordinates local state, input validation, and downstream helper calls needed
-        by the surrounding application mode.
-    
-    Args:
-        text (str): Text value used by this workflow.
-        max_tokens (int): Max tokens value used by this workflow.
-    
-    Returns:
-        Result produced by the operation.
-    """
+def chunk_text( text: str, max_tokens: int=400, overlap: int=0 ) -> list[ str ]:
+	"""Split text into bounded token windows.
+
+	Purpose:
+		Use the application token encoding and keep UTF-8 characters intact.
+
+	Args:
+		text: Normalized source text.
+		max_tokens: Window limit. Zero keeps the entire document.
+		overlap: Shared tokens between windows, adjusted at character boundaries.
+
+	Returns:
+		Ordered text segments.
+	"""
 	if not text:
 		return [ ]
-	
-	# Sentence-based segmentation
-	sentences = re.split( r"(?<=[.!?])\s+", text )
-	sentences = [ s.strip( ) for s in sentences if s.strip( ) ]
-	
-	if len( sentences ) > 1:
-		return sentences
-	
-	# Fallback: token window segmentation
-	words = text.split( )
+	if not max_tokens:
+		return [ text ]
+	if not 0 <= overlap < max_tokens:
+		raise ValueError( 'Overlap must be smaller than the chunk size.' )
+
+	encoding = tiktoken.get_encoding( 'cl100k_base' )
+	tokens = encoding.encode_ordinary( text )
 	chunks = [ ]
-	current_chunk = [ ]
-	token_count = 0
-	
-	for word in words:
-		current_chunk.append( word )
-		token_count += 1
-		
-		if token_count >= max_tokens:
-			chunks.append( " ".join( current_chunk ) )
-			current_chunk = [ ]
-			token_count = 0
-	
-	if current_chunk:
-		chunks.append( " ".join( current_chunk ) )
-	
+	start = 0
+	while start < len( tokens ):
+		end = min( start + max_tokens, len( tokens ) )
+		while end > start:
+			try:
+				chunk = encoding.decode( tokens[ start:end ], errors='strict' )
+				if len( encoding.encode_ordinary( chunk ) ) <= max_tokens:
+					break
+			except UnicodeDecodeError:
+				pass
+			end -= 1
+		if end == start:
+			raise ValueError( 'Increase the chunk size to fit a complete character.' )
+		chunks.append( chunk )
+		if end == len( tokens ):
+			break
+		start = max( start + 1, end - overlap )
+		while start < end and encoding.decode_single_token_bytes( tokens[ start ] )[ 0 ] & 0xC0 == 0x80:
+			start += 1
 	return chunks
+
 
 def cosine_sim( a: np.ndarray, b: np.ndarray ) -> float:
 	"""Cosine sim.
@@ -1546,7 +1545,7 @@ def count_tokens( text: str ) -> int:
         Value produced by the operation for display or downstream processing.
     """
 	encoding = tiktoken.get_encoding( 'cl100k_base' )
-	num_tokens = len( encoding.encode( text ) )
+	num_tokens = len( encoding.encode_ordinary( text ) )
 	return num_tokens
 
 # ------------ TEXT UTILITIES -----------------
@@ -1798,6 +1797,19 @@ def extract_text_from_bytes( file_bytes: bytes ) -> str:
 				pass
 			return ""
 
+def on_stream_chunk( chunk: str ) -> None:
+	"""Render incremental text in the current response placeholder.
+
+	Args:
+		chunk: Text delta from the active Gemini interaction.
+
+	Returns:
+		None. The completed response replaces the accumulated preview.
+	"""
+	if chunk:
+		stream_buffer.append( chunk )
+		stream_placeholder.markdown( ''.join( stream_buffer ) + '▌' )
+
 def route_document_query( prompt: str ) -> str:
 	"""Route a Document Q&A request through Gemini.
 
@@ -1821,29 +1833,18 @@ def route_document_query( prompt: str ) -> str:
 	try:
 		throw_if( 'prompt', prompt )
 		user_input = build_document_user_input( prompt )
-		if not user_input:
-			user_input = prompt.strip( )
-		
 		throw_if( 'user_input', user_input )
 		model = str( st.session_state.get( 'docqna_model', '' ) or '' ).strip( )
 		throw_if( 'model', model )
-		temperature = float( st.session_state.get( 'docqna_temperature', 0.0 ) )
-		top_p = float( st.session_state.get( 'docqna_top_percent', 0.0 ) )
-		top_k = int( st.session_state.get( 'docqna_top_k', 0 ) )
 		max_tokens = int( st.session_state.get( 'docqna_max_tokens', 0 ) )
-		frequency_penalty = float( st.session_state.get( 'docqna_frequency_penalty', 0.0 ) )
-		presence_penalty = float( st.session_state.get( 'docqna_presence_penalty', 0.0 ) )
 		system_instructions = str(
 			st.session_state.get( 'docqna_system_instructions', '', ) or '' ).strip( )
 		reasoning = str( st.session_state.get( 'docqna_reasoning', '' ) or '' ).strip( )
 		response_format = str(
 			st.session_state.get( 'docqna_response_format', '', ) or '' ).strip( )
-		media_resolution = str(
-			st.session_state.get( 'docqna_media_resolution', '', ) or '' ).strip( )
-		
-		stops = st.session_state.get( 'docqna_stops', [ ] )
-		if not isinstance( stops, list ):
-			stops = [ ]
+		stream = st.session_state.get( 'docqna_stream', False )
+		stops = [ item.strip( ) for item in st.session_state.get( 'docqna_stops', '' ).split( ',' )
+			if item.strip( ) ]
 		
 		modalities = st.session_state.get( 'docqna_modalities', [ ], )
 		if not isinstance( modalities, list ):
@@ -1862,13 +1863,12 @@ def route_document_query( prompt: str ) -> str:
 		
 		chat = Chat( )
 		response = chat.generate_text( prompt=user_input, model=model, number=1,
-			temperature=temperature, top_p=top_p, top_k=0, frequency=0,
-			presence=0, max_tokens=max_tokens, stops=stops,
+			max_tokens=max_tokens, stops=stops,
 			instruct=system_instructions, response_format=response_format, tools=[ ],
 			tool_choice=None, reasoning=reasoning, modalities=modalities,
 			media_resolution='', context=context, content='', urls=[ ], max_urls=0,
-			response_schema='', safety_profile='', file_search_store_names=[ ], stream=False,
-			stream_handler=None )
+			response_schema='', safety_profile='', file_search_store_names=[ ], stream=stream,
+			stream_handler=on_stream_chunk if stream else None )
 		
 		if response is None:
 			raise ValueError( 'Gemini returned no Document Q&A response.' )
@@ -1900,7 +1900,6 @@ def summarize_active_document( ) -> str:
     Returns:
         Value produced by the operation for display or downstream processing.
     """
-	system_instructions = st.session_state.get( 'docqna_system_instructions', '' )
 	summary_prompt = """
         Provide a clear, structured summary of this document.
         Include:
@@ -1912,8 +1911,6 @@ def summarize_active_document( ) -> str:
         
         Be precise and concise.
         """
-	if system_instructions:
-		summary_prompt = f"{system_instructions}\n\n{summary_prompt}"
 	
 	return route_document_query( summary_prompt.strip( ) )
 
@@ -1957,11 +1954,8 @@ def extract_text( file_bytes: bytes ) -> str:
 		return ''
 	
 	try:
-		doc = fitz.open( stream=file_bytes, filetype='pdf' )
-		parts: List[ str ] = [ ]
-		for page in doc:
-			parts.append( page.get_text( 'text' ) or '' )
-		return '\n'.join( parts ).strip( )
+		with fitz.open( stream=file_bytes, filetype='pdf' ) as doc:
+			return '\n'.join( page.get_text( 'text' ) for page in doc ).strip( )
 	except Exception as _logged_exception:
 		try:
 			error = Error( _logged_exception )
@@ -1988,9 +1982,11 @@ def load_sqlite_vec( conn: sqlite3.Connection ) -> bool:
         Boolean result indicating whether the requested condition or setup step succeeded.
     """
 	try:
-		import sqlite_vec
-		
-		sqlite_vec.load( conn )
+		conn.enable_load_extension( True )
+		try:
+			sqlite_vec.load( conn )
+		finally:
+			conn.enable_load_extension( False )
 		return True
 	except Exception as _logged_exception:
 		try:
@@ -2003,7 +1999,7 @@ def load_sqlite_vec( conn: sqlite3.Connection ) -> bool:
 			pass
 		return False
 
-def ensure_schema( dim: int ) -> bool:
+def ensure_schema( dim: int, conn: sqlite3.Connection ) -> bool:
 	"""Ensure schema.
     
     Purpose:
@@ -2012,12 +2008,12 @@ def ensure_schema( dim: int ) -> bool:
         by the surrounding application mode.
     
     Args:
-        dim (int): Dim value used by this workflow.
+        dim (int): Number of coordinates in each document vector.
+        conn (sqlite3.Connection): Session-local index connection.
     
     Returns:
         Boolean result indicating whether the requested condition or setup step succeeded.
     """
-	conn = create_connection( )
 	try:
 		ok = load_sqlite_vec( conn )
 		if not ok:
@@ -2039,13 +2035,11 @@ def ensure_schema( dim: int ) -> bool:
 			error = Error( _logged_exception )
 			error.module = 'app'
 			error.cause = 'ensure_schema'
-			error.method = 'ensure_schema( dim: int )'
+			error.method = 'ensure_schema( dim: int, conn: sqlite3.Connection )'
 			Logger( ).write( error )
 		except Exception:
 			pass
 		return False
-	finally:
-		conn.close( )
 
 def rebuild_index( embedder: SentenceTransformer ) -> None:
 	"""Rebuild index.
@@ -2058,39 +2052,26 @@ def rebuild_index( embedder: SentenceTransformer ) -> None:
     Args:
         embedder (SentenceTransformer): Embedder value used by this workflow.
     """
-	active_docs: List[ str ] = st.session_state.get( 'active_docs', [ ] )
+	active_docs: List[ str ] = st.session_state.get( 'docqna_active_docs', [ ] )
 	doc_bytes: Dict[ str, bytes ] = st.session_state.get( 'doc_bytes', { } )
 	
 	fp = compute_fingerprint( active_docs, doc_bytes )
 	if fp and fp == st.session_state.get( 'docqna_fingerprint', '' ):
 		return
 	
-	st.session_state[ 'docqna_fingerprint' ] = fp
+	st.session_state[ 'docqna_fingerprint' ] = ''
 	st.session_state[ 'docqna_chunk_count' ] = 0
 	st.session_state[ 'docqna_fallback_rows' ] = [ ]
 	dim_value = getattr( embedder, 'get_sentence_embedding_dimension', lambda: 384 )( )
 	dim = int( dim_value ) if dim_value else 384
-	vec_ready = ensure_schema( dim )
-	st.session_state[ 'docqna_vec_ready' ] = bool( vec_ready )
-	conn = create_connection( )
+	previous = st.session_state.pop( 'docqna_connection', None )
+	if previous is not None:
+		previous.close( )
+	conn = sqlite3.connect( ':memory:', check_same_thread=False )
 	try:
+		vec_ready = ensure_schema( dim, conn )
+		st.session_state[ 'docqna_vec_ready' ] = vec_ready
 		cur = conn.cursor( )
-		if vec_ready:
-			try:
-				cur.execute( 'DELETE FROM docqna_vec;' )
-				conn.commit( )
-			except Exception as _logged_exception:
-				try:
-					error = Error( _logged_exception )
-					error.module = 'app'
-					error.cause = 'rebuild_index'
-					error.method = 'rebuild_index( embedder: SentenceTransformer )'
-					Logger( ).write( error )
-				except Exception:
-					pass
-				st.session_state[ 'docqna_vec_ready' ] = False
-				vec_ready = False
-		
 		total_chunks = 0
 		fallback_rows: List[ Tuple[ str, str, bytes ] ] = [ ]
 		for name in active_docs:
@@ -2098,7 +2079,7 @@ def rebuild_index( embedder: SentenceTransformer ) -> None:
 			if not b:
 				continue
 			
-			text = extract_text( b )
+			text = st.session_state.get( 'docqna_text', '' )
 			if not text:
 				continue
 			
@@ -2109,23 +2090,23 @@ def rebuild_index( embedder: SentenceTransformer ) -> None:
 			vecs = embedder.encode( chunks, show_progress_bar=False )
 			vecs = np.asarray( vecs, dtype=np.float32 )
 			
-			if vec_ready:
-				for chunk_text_value, v in zip( chunks, vecs ):
+			for chunk_text_value, v in zip( chunks, vecs ):
+				fallback_rows.append( (name, chunk_text_value, v.tobytes( )) )
+				if vec_ready:
 					cur.execute(
 						'INSERT INTO docqna_vec ( embedding, doc_name, chunk ) VALUES ( ?, ?, '
 						'? );',
 						(v.tobytes( ), name, chunk_text_value) )
-			else:
-				for chunk_text_value, v in zip( chunks, vecs ):
-					fallback_rows.append( (name, chunk_text_value, v.tobytes( )) )
 			
 			total_chunks += int( len( chunks ) )
 		
 		conn.commit( )
 		st.session_state[ 'docqna_chunk_count' ] = total_chunks
-		
-		if not vec_ready:
-			st.session_state[ 'docqna_fallback_rows' ] = fallback_rows
+		st.session_state[ 'docqna_fallback_rows' ] = fallback_rows
+		if total_chunks:
+			st.session_state[ 'docqna_fingerprint' ] = fp
+			if vec_ready:
+				st.session_state[ 'docqna_connection' ] = conn
 	
 	except Exception as _logged_exception:
 		try:
@@ -2140,7 +2121,8 @@ def rebuild_index( embedder: SentenceTransformer ) -> None:
 		st.session_state[ 'docqna_fallback_rows' ] = [ ]
 		st.session_state[ 'docqna_chunk_count' ] = 0
 	finally:
-		conn.close( )
+		if st.session_state.get( 'docqna_connection' ) is not conn:
+			conn.close( )
 
 def retrieve_chunks( query: str, k: int = 6 ) -> List[ Tuple[ str, str, float ] ]:
 	"""Retrieve chunks.
@@ -2165,15 +2147,14 @@ def retrieve_chunks( query: str, k: int = 6 ) -> List[ Tuple[ str, str, float ] 
 	qv = embedder.encode( [ query ], show_progress_bar=False )
 	qv = np.asarray( qv, dtype=np.float32 )[ 0 ]
 	if st.session_state.get( 'docqna_vec_ready', False ):
-		conn = create_connection( )
+		conn = st.session_state[ 'docqna_connection' ]
 		try:
-			load_sqlite_vec( conn )
 			cur = conn.cursor( )
 			cur.execute( '''
                          SELECT doc_name, chunk, distance
                          FROM docqna_vec
-                         WHERE embedding MATCH ?
-                         ORDER BY distance ASC LIMIT ?;
+                         WHERE embedding MATCH ? AND k = ?
+                         ORDER BY distance ASC;
 			             ''', (qv.tobytes( ), int( k )) )
 			rows = cur.fetchall( )
 			return [ (r[ 0 ], r[ 1 ], float( r[ 2 ] )) for r in rows ]
@@ -2187,8 +2168,6 @@ def retrieve_chunks( query: str, k: int = 6 ) -> List[ Tuple[ str, str, float ] 
 			except Exception:
 				pass
 			st.session_state[ 'docqna_vec_ready' ] = False
-		finally:
-			conn.close( )
 	
 	fallback_rows: List[ Tuple[ str, str, bytes ] ] = st.session_state.get( 'docqna_fallback_rows',
 		[ ] )
@@ -2221,26 +2200,21 @@ def build_document_user_input( user_query: str, k: int = 6 ) -> str:
     Returns:
         Value produced by the operation for display or downstream processing.
     """
-	system = str( st.session_state.get( 'docqna_system_instructions', '' ) or '' ).strip( )
-	hits = retrieve_chunks( user_query, k=int( k ) )
+	if not st.session_state.get( 'docqna_active_docs' ):
+		raise ValueError( 'Load a document before asking a question.' )
+	hits = retrieve_chunks( user_query, k=k )
 	context_blocks: List[ str ] = [ ]
 	for doc_name, chunk, score in hits:
+		if not chunk.strip( ):
+			continue
 		context_blocks.append( f'[Document: {doc_name}]\n{chunk}'.strip( ) )
 	
 	context = '\n\n'.join( context_blocks ).strip( )
-	prompt_parts: List[ str ] = [ ]
-	if system:
-		prompt_parts.append( system )
-	
-	if context:
-		prompt_parts.append(
-			'Use the following document excerpts to answer the question. If the excerpts do not '
-			'contain '
-			'the answer, say you do not have enough information.\n\n'
-			f'{context}' )
-	
-	prompt_parts.append( f'Question:\n{user_query}\n\nAnswer:' )
-	return '\n\n'.join( prompt_parts ).strip( )
+	if not context:
+		raise ValueError( 'No document excerpts were retrieved. Check the document text.' )
+	return ( 'Use only the following document excerpts to answer the question. '
+		'If they do not contain the answer, say you do not have enough information.\n\n'
+		f'{context}\n\nQuestion:\n{user_query}\n\nAnswer:' )
 
 # ----------  DATABASE UTILITIES ----------
 
@@ -4547,6 +4521,7 @@ if mode == 'Text':
 				
 				# ---------- Thinking Level ------------
 				with model_c2:
+					text.model = text_model or text.model
 					text_reasoning = st.selectbox( label='Thinking Level',
 						options=list( text.reasoning_options ), key='text_reasoning',
 						help=cfg.REASONING, index=None, placeholder='Options' )
@@ -4581,12 +4556,12 @@ if mode == 'Text':
 				
 				# ---------- Temperature ------------
 				with prm_c1:
-					text_temperature = st.slider( label='Temperature', min_value=-2.0,
+					text_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
 						max_value=2.0, step=0.01, help=cfg.TEMPERATURE, key='text_temperature' )
 				
 				# ---------- Top-P ------------
 				with prm_c2:
-					text_top_percent = st.slider( label='Top-P', min_value=0.0, max_value=1.0,
+					text_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						step=0.01, help=cfg.TOP_P, key='text_top_percent' )
 				
 				# ---------- Top-K ------------
@@ -4665,7 +4640,7 @@ if mode == 'Text':
 				# ---------- Response Schema ------------
 				with resp_c3:
 					text_response_schema = st.text_input( label='Response Schema',
-						key='text_response_schema',
+						key='text_response_schema', disabled=text_response_format != 'application/json',
 						help='Optional. JSON schema used when Response Format is '
 						     'application/json.', width='stretch',
 						placeholder='{"type":"object","properties":{"answer":{"type":"string"}},'
@@ -4722,21 +4697,6 @@ if mode == 'Text':
 					stream_buffer: List[ str ] = [ ]
 					stream_placeholder = st.empty( )
 					
-					def on_stream_chunk( chunk: str ) -> None:
-						"""Update the text placeholder when a stream fragment arrives.
-
-						Args:
-							chunk (str): Text delta from the current interaction.
-
-						Returns:
-							None: Renders the accumulated response.
-						"""
-						if not chunk:
-							return
-						
-						stream_buffer.append( chunk )
-						stream_placeholder.markdown( ''.join( stream_buffer ) + '▌' )
-					
 					try:
 						structured_context = st.session_state.get( 'text_gemini_history', [ ] )
 						if structured_context is None or len( structured_context ) == 0:
@@ -4770,8 +4730,6 @@ if mode == 'Text':
 						
 						response = text.generate_text( prompt=prompt, model=selected_text_model,
 							number=1,
-							temperature=st.session_state.get( 'text_temperature' ),
-							top_p=st.session_state.get( 'text_top_percent' ),
 							top_k=0,
 							frequency=0,
 							presence=0,
@@ -4786,7 +4744,7 @@ if mode == 'Text':
 							context=structured_context,
 							content=st.session_state.get( 'text_content' ), urls=derived_text_urls,
 							max_urls=st.session_state.get( 'text_max_urls' ),
-							response_schema=st.session_state.get( 'text_response_schema' ),
+							response_schema=text_response_schema if text_response_format == 'application/json' else '',
 							safety_profile=st.session_state.get( 'text_safety_profile' ),
 							file_search_store_names=[ ],
 							stream=st.session_state.get( 'text_stream', False ),
@@ -4870,6 +4828,8 @@ elif mode == 'Images':
 		"""
 		try:
 			st.session_state[ 'image_input' ] = [ ]
+			for operation in ( 'generation', 'analysis', 'editing' ):
+				st.session_state.pop( f'image_{operation}_pending', None )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
@@ -5021,7 +4981,8 @@ elif mode == 'Images':
 						models = list( cfg.GEMINI_EDITING )
 					else:
 						models = list( image.model_options )
-					
+					if st.session_state.get( 'image_model' ) not in models:
+						st.session_state.pop( 'image_model', None )
 					st.selectbox( label='Select Model', options=models,
 						help='REQUIRED. Gemini model used by the selected image workflow.',
 						key='image_model', placeholder='Options', index=None )
@@ -5029,14 +4990,14 @@ elif mode == 'Images':
 					image_model = st.session_state.get( 'image_model', '' )
 				
 				with llm_c3:
-					st.slider( label='Top-P', key='image_top_percent',
+					st.slider( disabled=True, label='Top-P', key='image_top_percent',
 						value=float( st.session_state.get( 'image_top_percent', 0.0 ) ),
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TOP_P )
 					
 					image_top_percent = st.session_state.get( 'image_top_percent', 0.0 )
 				
 				with llm_c4:
-					st.slider( label='Temperature', key='image_temperature',
+					st.slider( disabled=True, label='Temperature', key='image_temperature',
 						value=float( st.session_state.get( 'image_temperature', 0.0 ) ),
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TEMPERATURE )
 					
@@ -5075,7 +5036,8 @@ elif mode == 'Images':
 							st.session_state[ 'image_modality' ] = 'TEXT'
 					else:
 						modality_options = [ 'IMAGE', 'TEXT_AND_IMAGE' ]
-					
+					if st.session_state.get( 'image_modality' ) not in modality_options:
+						st.session_state[ 'image_modality' ] = 'IMAGE'
 					st.selectbox( label='Response Mode', options=modality_options,
 						key='image_modality',
 						help='Gemini response modalities used by the Image wrapper.', index=None,
@@ -5126,6 +5088,8 @@ elif mode == 'Images':
 				
 				with img_c1:
 					if visual_enabled:
+						if st.session_state.get( 'image_aspect_ratio' ) not in image.aspect_options:
+							st.session_state.pop( 'image_aspect_ratio', None )
 						st.selectbox( label='Aspect Ratio', options=list( image.aspect_options ),
 							help='Optional. Output aspect ratio for Gemini image '
 							     'generation', key='image_aspect_ratio', placeholder='Options',
@@ -5199,16 +5163,19 @@ elif mode == 'Images':
 		with tab_gen:
 			if st.session_state.get( 'image_input' ) is not None:
 				for msg in st.session_state.get( 'image_input', [ ] ):
-					with st.chat_message( msg.get( 'role', 'assistant' ), avatar='' ):
+					with st.chat_message( msg.get( 'role', 'assistant' ), avatar=None ):
 						st.markdown( msg.get( 'content', '' ) )
 			
 			generation_prompt = st.chat_input( 'Enter image generation prompt...',
-				key='image_generation_prompt' )
+				key='image_generation_prompt', disabled=image_mode != 'Generation' )
+			if generation_prompt:
+				st.session_state[ 'image_generation_pending' ] = generation_prompt
+			generation_prompt = st.session_state.get( 'image_generation_pending', '' )
 			
 			gen_c1, gen_c2, gen_c3 = st.columns( [ 0.2, 0.2, 0.8 ] )
 			
 			with gen_c1:
-				if st.button( 'Generate Image', icon='🎨' ):
+				if st.button( 'Generate Image', disabled=image_mode != 'Generation', icon='🎨' ):
 					with st.spinner( 'Generating…' ):
 						try:
 							if (not generation_prompt or not str( generation_prompt ).strip( )):
@@ -5224,8 +5191,8 @@ elif mode == 'Images':
 								
 								result = image.generate( prompt=generation_prompt,
 									model=image_model, aspect=image_aspect_ratio,
-									number=1, temperature=image_temperature,
-									top_p=image_top_percent, max_tokens=image_max_tokens,
+									number=1,
+									max_tokens=image_max_tokens,
 									resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), output_mime_type=image_mime_type,
@@ -5233,6 +5200,7 @@ elif mode == 'Images':
 									image_search=image_image_search )
 								
 								if result is not None:
+									st.session_state.pop( 'image_generation_pending', None )
 									st.image( result, use_container_width=True )
 									
 									append_image_message( 'assistant',
@@ -5264,26 +5232,28 @@ elif mode == 'Images':
 			analysis_path = None
 			
 			if uploaded_analysis_image:
-				analysis_path = save_temp( uploaded_analysis_image )
 				st.image( uploaded_analysis_image, caption='Uploaded image preview', width=250 )
 			
 			if st.session_state.get( 'image_input' ) is not None:
 				for msg in st.session_state.get( 'image_input', [ ] ):
-					with st.chat_message( msg.get( 'role', 'assistant' ), avatar='' ):
+					with st.chat_message( msg.get( 'role', 'assistant' ), avatar=None ):
 						st.markdown( msg.get( 'content', '' ) )
 			
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 			
 			analysis_prompt = st.chat_input( 'Enter image analysis prompt …',
-				key='image_analysis_prompt' )
+				key='image_analysis_prompt', disabled=image_mode != 'Analysis' )
+			if analysis_prompt:
+				st.session_state[ 'image_analysis_pending' ] = analysis_prompt
+			analysis_prompt = st.session_state.get( 'image_analysis_pending', '' )
 			
 			ana_c1, ana_c2 = st.columns( [ 0.2, 0.8 ] )
 			
 			with ana_c1:
-				if st.button( 'Analyze Image', icon='🔬' ):
+				if st.button( 'Analyze Image', disabled=image_mode != 'Analysis', icon='🔬' ):
 					with st.spinner( 'Analyzing image…' ):
 						try:
-							if not analysis_path:
+							if uploaded_analysis_image is None:
 								st.warning( 'Upload an image before analyzing.' )
 							
 							elif (not analysis_prompt or not str( analysis_prompt ).strip( )):
@@ -5298,9 +5268,11 @@ elif mode == 'Images':
 								
 								append_image_message( 'user', analysis_prompt )
 								
+								analysis_path = save_temp( uploaded_analysis_image )
+								if not analysis_path:
+									raise ValueError( 'Unable to prepare image.' )
 								analysis_result = image.analyze( prompt=analysis_prompt,
 									path=analysis_path, model=image_model, number=1,
-									temperature=image_temperature, top_p=image_top_percent,
 									max_tokens=image_max_tokens,
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), response_modalities='TEXT', grounded=image_grounded,
@@ -5309,6 +5281,7 @@ elif mode == 'Images':
 								if analysis_result is None:
 									st.warning( 'No analysis output returned by the model.' )
 								else:
+									st.session_state.pop( 'image_analysis_pending', None )
 									st.markdown( '**Analysis result:**' )
 									st.write( analysis_result )
 									
@@ -5323,7 +5296,9 @@ elif mode == 'Images':
 							exception.method = 'Image Analysis workflow'
 							Logger( ).write( exception )
 							st.error( f'Analysis failed: {exception.info}' )
-			
+						finally:
+							if analysis_path:
+								Path( analysis_path ).unlink( missing_ok=True )
 			with ana_c2:
 				if st.button( label='Clear Messages', key='clear_image_analysis', icon='🧹' ):
 					clear_image_messages( )
@@ -5338,26 +5313,28 @@ elif mode == 'Images':
 			edit_path = None
 			
 			if uploaded_edit_image:
-				edit_path = save_temp( uploaded_edit_image )
 				st.image( uploaded_edit_image, caption='Uploaded image preview', width=250 )
 			
 			if st.session_state.get( 'image_input' ) is not None:
 				for msg in st.session_state.get( 'image_input', [ ] ):
-					with st.chat_message( msg.get( 'role', 'assistant' ), avatar='' ):
+					with st.chat_message( msg.get( 'role', 'assistant' ), avatar=None ):
 						st.markdown( msg.get( 'content', '' ) )
 			
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 			
 			edit_prompt = st.chat_input( 'Enter image editing prompt …',
-				key='image_editing_prompt' )
+				key='image_editing_prompt', disabled=image_mode != 'Editing' )
+			if edit_prompt:
+				st.session_state[ 'image_editing_pending' ] = edit_prompt
+			edit_prompt = st.session_state.get( 'image_editing_pending', '' )
 			
 			edit_c1, edit_c2 = st.columns( [ 0.2, 0.8 ] )
 			
 			with edit_c1:
-				if st.button( 'Edit Image', icon='✏️' ):
+				if st.button( 'Edit Image', disabled=image_mode != 'Editing', icon='✏️' ):
 					with st.spinner( 'Editing image…' ):
 						try:
-							if not edit_path:
+							if uploaded_edit_image is None:
 								st.warning( 'Upload an image before editing.' )
 							
 							elif (not edit_prompt or not str( edit_prompt ).strip( )):
@@ -5372,10 +5349,13 @@ elif mode == 'Images':
 								
 								append_image_message( 'user', edit_prompt )
 								
+								edit_path = save_temp( uploaded_edit_image )
+								if not edit_path:
+									raise ValueError( 'Unable to prepare image.' )
 								edit_result = image.edit( prompt=edit_prompt, path=edit_path,
 									model=image_model, aspect=image_aspect_ratio,
-									number=1, temperature=image_temperature,
-									top_p=image_top_percent, max_tokens=image_max_tokens,
+									number=1,
+									max_tokens=image_max_tokens,
 									resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), output_mime_type=image_mime_type,
@@ -5383,6 +5363,7 @@ elif mode == 'Images':
 									image_search=image_image_search )
 								
 								if edit_result is not None:
+									st.session_state.pop( 'image_editing_pending', None )
 									st.image( edit_result, use_container_width=True )
 									
 									append_image_message( 'assistant',
@@ -5399,7 +5380,9 @@ elif mode == 'Images':
 							exception.method = 'Image Editing workflow'
 							Logger( ).write( exception )
 							st.error( f'Image editing failed: {exception.info}' )
-			
+						finally:
+							if edit_path:
+								Path( edit_path ).unlink( missing_ok=True )
 			with edit_c2:
 				if st.button( label='Clear Messages', key='clear_image_editing', icon='🧹' ):
 					clear_image_messages( )
@@ -5616,14 +5599,11 @@ elif mode == 'Audio':
 			if not selected_model:
 				raise ValueError( 'Select an audio model before running an audio task.' )
 			
-			st.session_state[ 'audio_file' ] = source_path
-			
 			instructions = build_audio_instructions( )
 			
 			if selected_task == 'Transcribe':
 				return transcriber.transcribe( source_path, model=selected_model,
 					language=st.session_state.get( 'audio_language' ),
-					mime_type=st.session_state.get( 'audio_format' ),
 					temperature=st.session_state.get( 'audio_temperature' ),
 					top_p=st.session_state.get( 'audio_top_percent' ),
 					frequency=0,
@@ -5635,7 +5615,6 @@ elif mode == 'Audio':
 			if selected_task == 'Translate':
 				return translator.translate( source_path,
 					target_language=st.session_state.get( 'audio_language' ), model=selected_model,
-					mime_type=st.session_state.get( 'audio_format' ),
 					temperature=st.session_state.get( 'audio_temperature' ),
 					top_p=st.session_state.get( 'audio_top_percent' ),
 					frequency=0,
@@ -5727,7 +5706,14 @@ elif mode == 'Audio':
 					else:
 						audio_task = st.selectbox( label='Mode', options=available_tasks,
 							key='audio_task', placeholder='Options', index=None )
-				
+				if audio_task != st.session_state.get( 'audio_previous_task' ):
+					st.session_state[ 'audio_previous_task' ] = audio_task
+					for key in ( 'audio_model', 'audio_format', 'audio_language', 'audio_voice',
+						'audio_chat_instruction', 'audio_uploaded_file', 'audio_recording',
+						'audio_input', 'audio_tts_prompt',
+						'audio_start_time', 'audio_end_time', 'audio_output_display' ):
+						st.session_state.pop( key, None )
+					clear_audio_output( )
 				with aud_c2:
 					if audio_task == 'Transcribe':
 						model_options = list( transcriber.model_options )
@@ -5763,22 +5749,18 @@ elif mode == 'Audio':
 				
 				with aud_c4:
 					audio_rate = st.selectbox( label='Sample Rate', options=cfg.SAMPLE_RATES,
-						key='audio_rate', placeholder='Options', index=None )
+						key='audio_rate', help='Microphone capture rate. Synthesized WAV audio uses 24 kHz.',
+						disabled=audio_task not in ( 'Transcribe', 'Translate' ), placeholder='Options', index=None )
 				
 				with aud_c5:
-					format_options: List[ str ] = [ ]
-					
-					if audio_task in ('Transcribe', 'Translate'):
-						format_options = list( transcriber.mime_options )
-					elif audio_task == 'Text-to-Speech':
-						format_options = list( tts.format_options )
-					
-					if format_options:
-						audio_format = st.selectbox( label='Format', options=format_options,
-							key='audio_format', placeholder='Options', index=None )
+					if audio_task == 'Text-to-Speech':
+						if st.session_state.get( 'audio_format' ) not in tts.format_options:
+							st.session_state[ 'audio_format' ] = tts.format_options[ 0 ]
+						audio_format = st.selectbox( label='Format', options=tts.format_options,
+							key='audio_format' )
 					else:
-						st.text_input( label='Format', value='Select an Audio Mode',
-							disabled=True )
+						st.text_input( label='Format', value='Detected from source' if audio_task
+							else 'Select an Audio Mode', disabled=True )
 				
 				st.button( label='Reset', key='audio_model_reset', width='stretch',
 					on_click=reset_audio_model_settings )
@@ -5824,12 +5806,17 @@ elif mode == 'Audio':
 				
 				with resp_c3:
 					audio_start = st.slider( label='Start Time:', min_value=0.00, max_value=300.00,
+						help='Playback start and transcription or translation start, in seconds.',
 						step=0.01, key='audio_start_time' )
 				
 				with resp_c4:
 					audio_end = st.slider( label='End Time:', min_value=0.00, max_value=300.00,
+						help='Playback and processing end in seconds. Zero uses the full remainder.',
 						step=0.01, key='audio_end_time' )
-				
+				if audio_end and audio_end <= audio_start:
+					st.warning( 'Choose an end time after the start time, or zero for the full remainder.' )
+				if audio_end <= audio_start:
+					audio_end = None
 				with resp_c5:
 					audio_max_tokens = st.slider( label='Max Output Tokens', min_value=0,
 						max_value=100000, step=1000, help=cfg.MAX_OUTPUT_TOKENS,
@@ -5862,6 +5849,7 @@ elif mode == 'Audio':
 					if st.button( label=f'Run {audio_task}', key='audio_uploaded_run',
 							width='stretch' ):
 						with st.spinner( f'{audio_task}ing…' ):
+							tmp_path = None
 							try:
 								tmp_path = save_temp( uploaded )
 								
@@ -5896,7 +5884,9 @@ elif mode == 'Audio':
 							
 							except Exception as e:
 								st.error( f'{audio_task} failed: {e}' )
-			
+							finally:
+								if tmp_path:
+									Path( tmp_path ).unlink( missing_ok=True )
 			elif audio_task == 'Text-to-Speech':
 				tts_text = st.text_area( label='Enter Text to Synthesize',
 					value=str( st.session_state.get( 'audio_input', '' ) or '' ),
@@ -5937,17 +5927,10 @@ elif mode == 'Audio':
 		
 		# ------- Audio Recording -------
 		with center_audio:
-			if isinstance( audio_rate, int ) and audio_rate > 0:
-				recording = st.audio_input( label='Record Audio', sample_rate=audio_rate,
-					key='audio_recording' )
-			else:
-				recording = st.audio_input( label='Record Audio', key='audio_recording' )
-			
+			recording = st.audio_input( label='Record Audio', key='audio_recording',
+				sample_rate=audio_rate or 16000, disabled=audio_task not in ( 'Transcribe', 'Translate' ) )
+
 			if recording is not None:
-				record_path = save_temp( recording )
-				
-				if record_path:
-					st.session_state[ 'audio_file' ] = record_path
 				
 				st.audio( recording.getvalue( ), format='audio/wav', start_time=audio_start,
 					end_time=audio_end, loop=audio_loop, autoplay=False )
@@ -5956,7 +5939,9 @@ elif mode == 'Audio':
 					if st.button( label=f'Run Recorded {audio_task}', key='audio_recorded_run',
 							width='stretch' ):
 						with st.spinner( f'{audio_task}ing recording…' ):
+							record_path = None
 							try:
+								record_path = save_temp( recording )
 								if not record_path:
 									raise ValueError( 'The recorded audio could not be prepared.' )
 								
@@ -5987,6 +5972,9 @@ elif mode == 'Audio':
 							
 							except Exception as e:
 								st.error( f'Recorded {audio_task.lower( )} failed: {e}' )
+							finally:
+								if record_path:
+									Path( record_path ).unlink( missing_ok=True )
 				elif audio_task == 'Text-to-Speech':
 					st.caption( 'Recorded audio is not used by the Text-to-Speech workflow.' )
 				else:
@@ -6039,7 +6027,7 @@ elif mode == 'Audio':
 			if not message_content:
 				continue
 			
-			message_avatar = cfg.JENI if message_role == 'assistant' else ''
+			message_avatar = cfg.JENI if message_role == 'assistant' else None
 			with st.chat_message( message_role, avatar=message_avatar ):
 				st.markdown( message_content )
 		
@@ -6214,8 +6202,11 @@ elif mode == 'Embedding':
 			
 			# ---------  Overlap --------
 			with emb_c5:
-				st.slider( label='Overlap Amount', min_value=0, max_value=1000,
-					value=int( st.session_state.get( 'embeddings_overlap_amount', 0 ) ), step=50,
+				limit = min( 1000, max( 0, embeddings_chunk_size - 50 ) )
+				if st.session_state.get( 'embeddings_overlap_amount', 0 ) > limit:
+					st.session_state[ 'embeddings_overlap_amount' ] = limit
+				st.slider( label='Overlap Amount', min_value=0, max_value=max( 50, limit ),
+					step=50, disabled=not limit,
 					key='embeddings_overlap_amount',
 					help='The number of tokens spanning two chunks for embedding '
 					     'segmentation.' )
@@ -6257,7 +6248,7 @@ elif mode == 'Embedding':
 							
 							if embeddings_chunk_size > 0:
 								chunks = chunk_text( normalized_text,
-									max_tokens=embeddings_chunk_size )
+									max_tokens=embeddings_chunk_size, overlap=embeddings_overlap_amount )
 							else:
 								chunks = [ normalized_text ]
 							
@@ -6271,7 +6262,6 @@ elif mode == 'Embedding':
 							
 							if (vectors is None or not isinstance( vectors, list ) or not vectors):
 								raise ValueError( 'Gemini returned no embedding vectors.' )
-							
 							# ----------------------------------------------------------
 							# Persist Results
 							# ----------------------------------------------------------
@@ -6380,7 +6370,7 @@ elif mode == 'Document Q&A':
 	docqna_context = st.session_state.get( 'docqna_context', [ ] )
 	docqna_include = st.session_state.get( 'docqna_include', [ ] )
 	docqna_domains = st.session_state.get( 'docqna_domains', [ ] )
-	docqna_stops = st.session_state.get( 'docqna_stops', [ ] )
+	docqna_stops = st.session_state.get( 'docqna_stops', '' )
 	docqna_files = st.session_state.get( 'docqna_files' )
 	docqna_uploaded = st.session_state.get( 'docqna_uploaded' )
 	docqna_messages = st.session_state.get( 'docqna_messages' )
@@ -6389,9 +6379,6 @@ elif mode == 'Document Q&A':
 	docqna_multi_mode = st.session_state.get( 'docqna_multi_mode' )
 	docqna = Files( )
 	
-	for key in [ 'docqna_domains', 'docqna_stops', 'docqna_includes', 'docqna_input', ]:
-		if key in st.session_state and isinstance( st.session_state[ key ], list ):
-			del st.session_state[ key ]
 	# ------------------------------------------------------------------
 	#  DOCQNA SETTINGS
 	# ------------------------------------------------------------------
@@ -6419,7 +6406,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Model ------------
 				with llm_c1:
-					model_options = list( docqna.model_options )
+					document_chat = Chat( )
+					model_options = document_chat.model_options
 					set_docqna_model = st.selectbox( label='Select Model', options=model_options,
 						key='docqna_model', placeholder='Options', index=None,
 						help='REQUIRED. Text Generation model used by the AI', )
@@ -6429,7 +6417,7 @@ elif mode == 'Document Q&A':
 				# ---------- Include ------------
 				with llm_c2:
 					include_options = list( docqna.include_options )
-					set_docqna_include = st.multiselect( label='Include', options=include_options,
+					set_docqna_include = st.multiselect( disabled=True, label='Include', options=include_options,
 						key='docqna_include', help=cfg.INCLUDE, placeholder='Options' )
 					
 					docqna_include = [ d.strip( ) for d in set_docqna_include if d.strip( ) ]
@@ -6437,7 +6425,7 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Allowed Domains ------------
 				with llm_c3:
-					set_docqna_domains = st.text_input( label='Allowed Domains',
+					set_docqna_domains = st.text_input( disabled=True, label='Allowed Domains',
 						key='docqna_domains_input',
 						value=','.join( st.session_state.get( 'docqna_domains', [ ] ) ),
 						help=cfg.ALLOWED_DOMAINS, width='stretch', placeholder='Enter Domains' )
@@ -6449,7 +6437,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Reasoning/Thinking Level ------------
 				with llm_c4:
-					reasoning_options = list( docqna.reasoning_options )
+					document_chat.model = docqna_model or document_chat.model
+					reasoning_options = document_chat.reasoning_options
 					set_docqna_reasoning = st.selectbox( label='Thinking Level',
 						options=reasoning_options, key='docqna_reasoning', help=cfg.REASONING,
 						index=None, placeholder='Options' )
@@ -6483,7 +6472,7 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Top-P ------------
 				with prm_c1:
-					set_docqna_top_p = st.slider( label='Top-P', min_value=0.0, max_value=1.0,
+					set_docqna_top_p = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						value=float( st.session_state.get( 'docqna_top_percent', 0.0 ) ),
 						step=0.01,
 						help=cfg.TOP_P, key='docqna_top_percent' )
@@ -6510,7 +6499,7 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Temperature ------------
 				with prm_c4:
-					set_docqna_temperature = st.slider( label='Temperature', min_value=0.0,
+					set_docqna_temperature = st.slider( disabled=True, label='Temperature', min_value=0.0,
 						max_value=1.0,
 						value=float( st.session_state.get( 'docqna_temperature', 0.0 ) ),
 						step=0.01,
@@ -6552,7 +6541,7 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Max Calls ------------
 				with tool_c2:
-					set_docqna_calls = st.slider( label='Max Tool Calls', min_value=0,
+					set_docqna_calls = st.slider( disabled=True, label='Max Tool Calls', min_value=0,
 						max_value=10,
 						value=int( st.session_state.get( 'docqna_max_calls', 0 ) ), step=1,
 						help=cfg.MAX_TOOL_CALLS, key='docqna_max_calls' )
@@ -6562,7 +6551,7 @@ elif mode == 'Document Q&A':
 				# ---------- Choice/Calling Mode ------------
 				with tool_c3:
 					choice_options = list( docqna.choice_options )
-					set_docqna_choice = st.selectbox( label='Calling Mode', options=choice_options,
+					set_docqna_choice = st.selectbox( disabled=True, label='Calling Mode', options=choice_options,
 						key='docqna_tool_choice', help=cfg.CHOICE, index=None,
 						placeholder='Options' )
 					
@@ -6571,7 +6560,7 @@ elif mode == 'Document Q&A':
 				# ---------- Tools ------------
 				with tool_c4:
 					tool_options = list( docqna.tool_options )
-					set_docqna_tools = st.multiselect( label='Available Tools',
+					set_docqna_tools = st.multiselect( disabled=True, label='Available Tools',
 						options=tool_options, key='docqna_tools', help=cfg.TOOLS,
 						placeholder='Options' )
 					
@@ -6613,14 +6602,14 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Store ------------
 				with resp_c2:
-					set_docqna_store = st.toggle( label='Store', key='docqna_store',
+					set_docqna_store = st.toggle( disabled=True, label='Store', key='docqna_store',
 						help=cfg.STORE )
 					
 					docqna_store = st.session_state[ 'docqna_store' ]
 				
 				# ---------- Background ------------
 				with resp_c3:
-					set_docqna_background = st.toggle( label='Background', key='docqna_background',
+					set_docqna_background = st.toggle( disabled=True, label='Background', key='docqna_background',
 						help=cfg.BACKGROUND_MODE )
 					
 					docqna_background = st.session_state[ 'docqna_background' ]
@@ -6630,8 +6619,6 @@ elif mode == 'Document Q&A':
 					set_docqna_stops = st.text_input( label='Stop Sequences', key='docqna_stops',
 						help=cfg.STOP_SEQUENCE, width='stretch', placeholder='Enter Stops' )
 					
-					docqna_stops = [ d.strip( ) for d in set_docqna_stops.split( ',' ) if
-						d.strip( ) ]
 				
 				# ---------- Max Tokens ------------
 				with resp_c5:
@@ -6668,29 +6655,57 @@ elif mode == 'Document Q&A':
 		with st.expander( label='Document Loading', icon='📥', expanded=False, width='stretch' ):
 			doc_left, doc_right = st.columns( [ 0.2, 0.8 ], border=True )
 			with doc_left:
+				revision = st.session_state.get( 'docqna_upload_revision', 0 )
 				docqna_uploaded = st.file_uploader( 'Upload', type=[ 'pdf', 'txt', 'md', 'docx' ],
-					accept_multiple_files=False, label_visibility='visible' )
-				
-				if docqna_uploaded is not None:
-					st.session_state.docqna_active_docs = [ docqna_uploaded.name ]
-					st.session_state.doc_bytes = {
-						docqna_uploaded.name: docqna_uploaded.getvalue( ) }
-					st.success( f'{docqna_uploaded.name} has been loaded!' )
+					accept_multiple_files=False, key=f'docqna_upload_{revision}' )
+				unload = st.button( label='Unload Document', width='stretch' )
+				documents = { }
+				if docqna_uploaded is not None and not unload:
+					documents[ docqna_uploaded.name ] = docqna_uploaded.getvalue( )
+
+				if documents != st.session_state.get( 'doc_bytes' ) or unload:
+					connection = st.session_state.pop( 'docqna_connection', None )
+					if connection is not None:
+						connection.close( )
+					st.session_state.update( doc_bytes=documents, docqna_active_docs=[ ],
+						docqna_text='', docqna_fingerprint='', docqna_chunk_count=0,
+						docqna_vec_ready=False, docqna_fallback_rows=[ ], docqna_messages=[ ],
+						docqna_gemini_history=[ ], docqna_context=[ ] )
+					if unload:
+						st.session_state[ 'docqna_upload_revision' ] = revision + 1
+						st.rerun( )
+
+				if documents:
+					name = docqna_uploaded.name
+					if not st.session_state.get( 'docqna_text' ):
+						try:
+							if name.lower( ).endswith( '.pdf' ):
+								document_text = extract_text( documents[ name ] )
+							else:
+								tmp_path = save_temp( docqna_uploaded )
+								if not tmp_path:
+									raise ValueError( 'Unable to prepare document.' )
+								try:
+									document_text = docqna.build_document_block( tmp_path )[ 'text' ]
+								finally:
+									Path( tmp_path ).unlink( missing_ok=True )
+							if not document_text.strip( ):
+								raise ValueError( 'The document has no extractable text.' )
+							st.session_state[ 'docqna_text' ] = document_text
+							st.session_state[ 'docqna_active_docs' ] = [ name ]
+						except Exception as exc:
+							st.error( f'Could not read document: {exc}' )
+					if st.session_state.get( 'docqna_active_docs' ):
+						st.success( f'{name} has been loaded!' )
 				else:
 					st.info( 'Load a document.' )
-				
-				unload = st.button( label='Unload Document', width='stretch' )
-				if unload:
-					docqna_uploaded = None
-					st.session_state.docqna_active_docs = None
-			
 			with doc_right:
 				if st.session_state.get( 'docqna_active_docs' ):
-					name = st.session_state.docqna_active_docs[ 0 ]
-					file_bytes = st.session_state.doc_bytes.get( name )
-					if file_bytes:
-						st.pdf( file_bytes, height=420 )
-		
+					if name.lower( ).endswith( '.pdf' ):
+						st.pdf( documents[ name ], height=420 )
+					else:
+						with st.container( height=420 ):
+							st.text( st.session_state[ 'docqna_text' ] )
 		st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 		
 		# ------------------------------------------------------------------
@@ -6705,27 +6720,30 @@ elif mode == 'Document Q&A':
 			if not content:
 				continue
 			
-			avatar = cfg.JENI if role == 'assistant' else ''
+			avatar = cfg.JENI if role == 'assistant' else None
 			with st.chat_message( role, avatar=avatar ):
 				st.markdown( content )
 		
 		# ------------------------------------------------------------------
 		# Document Q&A Input
 		# ------------------------------------------------------------------
-		prompt = st.chat_input( 'Ask a question about the document', key='docqna_chat_input' )
+		prompt = st.chat_input( 'Ask a question about the document', key='docqna_chat_input',
+			disabled=not docqna_model or not st.session_state.get( 'docqna_active_docs' ) )
 		if prompt is not None and str( prompt ).strip( ):
 			prompt = str( prompt ).strip( )
 			st.session_state[ 'docqna_messages' ].append( { 'role': 'user', 'content': prompt, } )
 			with st.chat_message( 'assistant', avatar=cfg.JENI ):
 				with st.spinner( 'Reviewing document…' ):
 					try:
+						stream_buffer = [ ]
+						stream_placeholder = st.empty( )
 						response = route_document_query( prompt )
 						if response is None or not str( response ).strip( ):
 							raise ValueError(
 								'The Document Q&A request returned an empty response.' )
 						
 						response_text = str( response ).strip( )
-						st.markdown( response_text )
+						stream_placeholder.markdown( response_text )
 						
 						st.session_state[ 'docqna_messages' ].append(
 							{ 'role': 'assistant', 'content': response_text, } )
@@ -6733,6 +6751,7 @@ elif mode == 'Document Q&A':
 						st.session_state[ 'last_answer' ] = response_text
 					
 					except Exception as e:
+						st.session_state[ 'docqna_messages' ].pop( )
 						exception = Error( e )
 						exception.module = 'app'
 						exception.cause = 'Document Q&A'
@@ -6797,7 +6816,7 @@ elif mode == 'Files':
 				# ---------- Reasoning ------------
 				with llm_c2:
 					reasoning_options = list( files.reasoning_options )
-					set_files_reasoning = st.selectbox( label='Reasoning',
+					set_files_reasoning = st.selectbox( disabled=True, label='Reasoning',
 						options=reasoning_options, key='files_reasoning', help=cfg.REASONING,
 						index=None, placeholder='Options' )
 					
@@ -6812,7 +6831,7 @@ elif mode == 'Files':
 				
 				# ---------- Temperature ------------
 				with llm_c4:
-					set_files_temperature = st.slider( label='Temperature', min_value=-2.0,
+					set_files_temperature = st.slider( label='Temperature', min_value=0.0,
 						max_value=2.0, step=0.01, help=cfg.TEMPERATURE, key='files_temperature' )
 					
 					files_temperature = st.session_state[ 'files_temperature' ]
@@ -6849,7 +6868,7 @@ elif mode == 'Files':
 				
 				# ---------- Max Calls ------------
 				with tool_c1:
-					set_files_calls = st.slider( label='Max Calls', min_value=0, max_value=10,
+					set_files_calls = st.slider( disabled=True, label='Max Calls', min_value=0, max_value=10,
 						value=int( st.session_state.get( 'files_max_calls', 0 ) ), step=1,
 						help=cfg.MAX_TOOL_CALLS, key='files_max_calls' )
 					
@@ -6858,7 +6877,7 @@ elif mode == 'Files':
 				# ---------- Choice ------------
 				with tool_c2:
 					choice_options = list( files.choice_options )
-					set_files_choice = st.selectbox( label='Choice', options=choice_options,
+					set_files_choice = st.selectbox( disabled=True, label='Choice', options=choice_options,
 						key='files_tool_choice', help=cfg.CHOICE, index=None,
 						placeholder='Options' )
 					
@@ -6867,7 +6886,7 @@ elif mode == 'Files':
 				# ---------- Include ------------
 				with tool_c3:
 					include_options = list( files.include_options )
-					set_files_include = st.multiselect( label='Include', options=include_options,
+					set_files_include = st.multiselect( disabled=True, label='Include', options=include_options,
 						key='files_include', help=cfg.INCLUDE, placeholder='Options' )
 					
 					files_include = [ str( include ).strip( ) for include in set_files_include if
@@ -6875,7 +6894,7 @@ elif mode == 'Files':
 				
 				# ---------- Domains ------------
 				with tool_c4:
-					set_files_domains = st.text_input( label='Allowed Domains',
+					set_files_domains = st.text_input( disabled=True, label='Allowed Domains',
 						key='files_domains_input',
 						value=','.join( st.session_state.get( 'files_domains', [ ] ) ),
 						help=cfg.ALLOWED_DOMAINS, width='stretch', placeholder='Enter Domains' )
@@ -6888,7 +6907,7 @@ elif mode == 'Files':
 				# ---------- Tools ------------
 				with tool_c5:
 					tool_options = list( files.tool_options )
-					set_files_tools = st.multiselect( label='Tools', options=tool_options,
+					set_files_tools = st.multiselect( disabled=True, label='Tools', options=tool_options,
 						key='files_tools', help=cfg.TOOLS, placeholder='Options' )
 					
 					files_tools = [ str( tool ).strip( ) for tool in set_files_tools if
@@ -6896,7 +6915,7 @@ elif mode == 'Files':
 				
 				# ---------- Background ------------
 				with tool_c6:
-					set_files_background = st.toggle( label='Background', key='files_background',
+					set_files_background = st.toggle( disabled=True, label='Background', key='files_background',
 						help=cfg.BACKGROUND_MODE )
 					
 					files_background = set_files_background
@@ -6922,14 +6941,14 @@ elif mode == 'Files':
 				
 				# ---------- Stream ------------
 				with resp_c2:
-					set_files_stream = st.toggle( label='Stream', key='files_stream',
+					set_files_stream = st.toggle( disabled=True, label='Stream', key='files_stream',
 						help=cfg.STREAM )
 					
 					files_stream = st.session_state[ 'files_stream' ]
 				
 				# ---------- Store ------------
 				with resp_c3:
-					set_files_store = st.toggle( label='Store', key='files_store', help=cfg.STORE )
+					set_files_store = st.toggle( disabled=True, label='Store', key='files_store', help=cfg.STORE )
 					
 					files_store = st.session_state[ 'files_store' ]
 				
@@ -6945,7 +6964,7 @@ elif mode == 'Files':
 				# ---------- Modalities------------
 				with resp_c5:
 					modality_options = list( files.modality_options )
-					set_files_modalities = st.multiselect( label='Response Modalities',
+					set_files_modalities = st.multiselect( disabled=True, label='Response Modalities',
 						options=modality_options, key='files_modalities',
 						help='Optional. Modality of the response', placeholder='Options' )
 					
@@ -6968,7 +6987,7 @@ elif mode == 'Files':
 				# ---------- Reset Reponse ------------
 				if st.button( label='Reset', key='reset_files_response', width='stretch',
 						icon='🔄' ):
-					for key in [ 'files_stream', 'files_store', 'files_number', 'files_stops',
+					for key in [ 'files_stream', 'files_store', 'files_number', 'files_stops', 'files_stops_input',
 						'files_tools', 'files_max_tokens', 'files_modalities' ]:
 						if key in st.session_state:
 							del st.session_state[ key ]
@@ -7313,11 +7332,6 @@ elif mode == 'File Search Stores':
 				if context:
 					context = context[ :-1 ]
 			
-			number = int( st.session_state.get( 'stores_number', 1 ) )
-			temperature = float( st.session_state.get( 'stores_temperature', 0.0 ) )
-			top_p = float( st.session_state.get( 'stores_top_percent', 0.0 ) )
-			frequency_penalty = float( st.session_state.get( 'stores_frequency_penalty', 0.0, ) )
-			presence_penalty = float( st.session_state.get( 'stores_presence_penalty', 0.0, ) )
 			max_tokens = int( st.session_state.get( 'stores_max_tokens', 0 ) )
 			system_instructions = str(
 				st.session_state.get( 'stores_system_instructions', '', ) or '' ).strip( )
@@ -7328,13 +7342,14 @@ elif mode == 'File Search Stores':
 			
 			stream = bool( st.session_state.get( 'stores_stream', False ) )
 			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=1,
-				temperature=temperature, top_p=top_p, top_k=0, frequency=0,
+				top_k=0, frequency=0,
 				presence=0, max_tokens=max_tokens, stops=[ ],
 				instruct=system_instructions, response_format=response_format,
 				tools=[ 'file_search' ], tool_choice=tool_choice or None, reasoning=reasoning,
 				modalities=[ 'text' ], media_resolution='', context=context, content='', urls=[ ],
 				max_urls=0, response_schema='', safety_profile='',
-				file_search_store_names=[ selected_store ], stream=stream, stream_handler=None, )
+				file_search_store_names=[ selected_store ], stream=stream,
+				stream_handler=on_stream_chunk if stream else None, )
 			
 			if response is None:
 				raise ValueError( 'Gemini returned no File Search response.' )
@@ -7383,6 +7398,7 @@ elif mode == 'File Search Stores':
 						      'against the selected File Search Store.') )
 				
 				with model_c2:
+					chat.model = stores_model or chat.model
 					stores_reasoning = st.selectbox( label='Thinking Level',
 						options=list( chat.reasoning_options ), key='stores_reasoning', index=None,
 						placeholder='Options', help=cfg.REASONING )
@@ -7404,11 +7420,11 @@ elif mode == 'File Search Stores':
 					st.columns( [ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='xxsmall' ))
 				
 				with inference_c1:
-					stores_temperature = st.slider( label='Temperature', min_value=-2.0,
+					stores_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
 						max_value=2.0, step=0.01, key='stores_temperature', help=cfg.TEMPERATURE )
 				
 				with inference_c2:
-					stores_top_percent = st.slider( label='Top-P', min_value=0.0, max_value=1.0,
+					stores_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						step=0.01, key='stores_top_percent', help=cfg.TOP_P )
 				
 				with inference_c3:
@@ -7626,7 +7642,7 @@ elif mode == 'File Search Stores':
 			if not message_content:
 				continue
 			
-			message_avatar = (cfg.JENI if message_role == 'assistant' else '')
+			message_avatar = (cfg.JENI if message_role == 'assistant' else None)
 			with st.chat_message( message_role, avatar=message_avatar ):
 				st.markdown( message_content )
 		
@@ -7634,7 +7650,7 @@ elif mode == 'File Search Stores':
 		# File Search Stores Chat Input
 		# ------------------------------------------------------------------
 		stores_prompt = st.chat_input( 'Ask a question about the selected File Search Store …',
-			key='stores_chat_input' )
+			key='stores_chat_input', disabled=not active_store_id or not stores_model )
 		
 		if (stores_prompt is not None and str( stores_prompt ).strip( )):
 			stores_prompt = str( stores_prompt ).strip( )
@@ -7645,10 +7661,12 @@ elif mode == 'File Search Stores':
 			with st.chat_message( 'assistant', avatar=cfg.JENI ):
 				with st.spinner( 'Searching the selected File Search Store…' ):
 					try:
+						stream_buffer = [ ]
+						stream_placeholder = st.empty( )
 						response_text = run_file_search_store_query( prompt=stores_prompt,
 							store_name=active_store_id, )
 						
-						st.markdown( response_text )
+						stream_placeholder.markdown( response_text )
 						grounding_sources = chat.get_grounding_sources( )
 						if grounding_sources:
 							st.session_state[ 'last_sources' ] = grounding_sources
@@ -7674,14 +7692,6 @@ elif mode == 'File Search Stores':
 						st.session_state[ 'stores_messages' ].append( { 'role': 'assistant',
 							'content': response_text, } )
 						
-						if st.session_state.get( 'stores_stream', False ):
-							st.session_state[ 'stores_input' ] = [ ]
-						else:
-							structured_history = chat.get_structured_history( )
-							if structured_history:
-								st.session_state[ 'stores_input' ] = structured_history
-							else:
-								st.session_state[ 'stores_input' ] = [ ]
 						
 						st.session_state[ 'last_answer' ] = response_text
 					except Exception as e:
@@ -7886,8 +7896,7 @@ elif mode == 'Google Cloud Buckets':
 			Logger( ).write( exception )
 			raise exception
 	
-	def run_bucket_chat_query( prompt: str, selected_bucket_id: str,
-		selected_bucket_label: str ) -> str:
+	def run_bucket_chat_query( prompt: str, selected_bucket_id: str, selected_bucket_label: str ) -> str:
 		"""Run a Google Cloud Buckets chat query.
 	
 		Purpose:
@@ -7947,11 +7956,6 @@ elif mode == 'Google Cloud Buckets':
 			combined_instructions = '\n\n'.join(
 				part for part in [ system_instructions, bucket_context, ] if part )
 			
-			number = int( st.session_state.get( 'bucket_number', 1 ) )
-			temperature = float( st.session_state.get( 'bucket_temperature', 0.0, ) )
-			top_p = float( st.session_state.get( 'bucket_top_percent', 0.0, ) )
-			frequency_penalty = float( st.session_state.get( 'bucket_frequency_penalty', 0.0, ) )
-			presence_penalty = float( st.session_state.get( 'bucket_presence_penalty', 0.0, ) )
 			max_tokens = int( st.session_state.get( 'bucket_max_tokens', 0, ) )
 			response_format = str(
 				st.session_state.get( 'bucket_response_format', '', ) or '' ).strip( )
@@ -7959,13 +7963,13 @@ elif mode == 'Google Cloud Buckets':
 			tool_choice = str( st.session_state.get( 'bucket_tool_choice', '', ) or '' ).strip( )
 			stream = bool( st.session_state.get( 'bucket_stream', False, ) )
 			response = chat.generate_text( prompt=prompt_text, model=selected_model, number=1,
-				temperature=temperature, top_p=top_p, top_k=0, frequency=0,
+				top_k=0, frequency=0,
 				presence=0, max_tokens=max_tokens, stops=[ ],
 				instruct=combined_instructions, response_format=response_format, tools=[ ],
 				tool_choice=tool_choice or None, reasoning=reasoning, modalities=[ 'text' ],
 				media_resolution='', context=context, content='', urls=[ ], max_urls=0,
 				response_schema='', safety_profile='', file_search_store_names=[ ], stream=stream,
-				stream_handler=None )
+				stream_handler=on_stream_chunk if stream else None )
 			
 			if response is None:
 				raise ValueError( 'Gemini returned no Google Cloud Buckets response.' )
@@ -8012,6 +8016,7 @@ elif mode == 'Google Cloud Buckets':
 						      'Buckets conversational assistant.') )
 				
 				with model_c2:
+					chat.model = bucket_model or chat.model
 					bucket_reasoning = st.selectbox( label='Thinking Level',
 						options=list( chat.reasoning_options ), key='bucket_reasoning', index=None,
 						placeholder='Options', help=cfg.REASONING )
@@ -8032,11 +8037,11 @@ elif mode == 'Google Cloud Buckets':
 					st.columns( [ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='xxsmall' ))
 				
 				with inference_c1:
-					bucket_temperature = st.slider( label='Temperature', min_value=-2.0,
+					bucket_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
 						max_value=2.0, step=0.01, key='bucket_temperature', help=cfg.TEMPERATURE )
 				
 				with inference_c2:
-					bucket_top_percent = st.slider( label='Top-P', min_value=0.0, max_value=1.0,
+					bucket_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						step=0.01, key='bucket_top_percent', help=cfg.TOP_P )
 				
 				with inference_c3:
@@ -8264,7 +8269,7 @@ elif mode == 'Google Cloud Buckets':
 			if not message_content:
 				continue
 			
-			message_avatar = (cfg.JENI if message_role == 'assistant' else '')
+			message_avatar = (cfg.JENI if message_role == 'assistant' else None)
 			with st.chat_message( message_role, avatar=message_avatar ):
 				st.markdown( message_content )
 		
@@ -8272,7 +8277,7 @@ elif mode == 'Google Cloud Buckets':
 		# Chat Input
 		# ------------------------------------------------------------------
 		bucket_prompt = st.chat_input( 'Enter a Google Cloud Buckets request …',
-			key='bucket_chat_input' )
+			key='bucket_chat_input', disabled=not bucket_model )
 		
 		if (bucket_prompt is not None and str( bucket_prompt ).strip( )):
 			bucket_prompt = str( bucket_prompt ).strip( )
@@ -8286,23 +8291,16 @@ elif mode == 'Google Cloud Buckets':
 			with st.chat_message( 'assistant', avatar=cfg.JENI ):
 				with st.spinner( 'Processing Google Cloud Buckets request…' ):
 					try:
+						stream_buffer = [ ]
+						stream_placeholder = st.empty( )
 						response_text = run_bucket_chat_query( prompt=bucket_prompt,
 							selected_bucket_id=active_bucket_id,
 							selected_bucket_label=active_bucket_label, )
 						
-						st.markdown( response_text )
+						stream_placeholder.markdown( response_text )
 						st.session_state[ 'bucket_messages' ].append(
 							{ 'role': 'assistant', 'content': response_text, } )
 						
-						if st.session_state.get( 'bucket_stream', False ):
-							st.session_state[ 'bucket_input' ] = [ ]
-						else:
-							structured_history = chat.get_structured_history( )
-							
-							if structured_history:
-								st.session_state[ 'bucket_input' ] = (structured_history)
-							else:
-								st.session_state[ 'bucket_input' ] = [ ]
 						
 						st.session_state[ 'last_sources' ] = [ ]
 						st.session_state[ 'last_answer' ] = response_text
