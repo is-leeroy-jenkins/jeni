@@ -1071,7 +1071,6 @@ class Chat( Gemini ):
 			self.urls = urls if urls is not None else [ ]
 			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
 			self.tool_objects = [ ]
-			
 			if 'google_search' in selected_tools:
 				self.tool_objects.append( { 'type': 'google_search', } )
 			
@@ -1118,13 +1117,9 @@ class Chat( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			if source is not None and not isinstance( source, dict ):
-				raise TypeError( f'Invalid type for source. Expected {dict}.' )
 			throw_if( 'source', source )
 			validate_identifier( 'default_type', default_type )
 			throw_if( 'default_type', default_type )
-
-
 			source_type = source.get( 'type' ) or default_type
 			source_title = str(
 				source.get( 'title' ) or source.get( 'display_name' ) or source.get(
