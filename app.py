@@ -75,9 +75,8 @@ try:
 	import fitz
 except Exception:
 	fitz = None
-
-from gemini import ( Chat, Images, Embeddings, Transcription, Translation, TTS, Files, FileSearch,
-                    CloudBuckets )
+from gemini import (Chat, Images, Embeddings, Transcription, Translation, TTS, Files, FileSearch,
+	CloudBuckets)
 
 # ======================================================================================
 # SESSION STATE INITIALIZATION
@@ -148,8 +147,7 @@ if 'last_call_usage' not in st.session_state:
 		'total_tokens': 0 }
 
 if 'token_usage' not in st.session_state:
-	st.session_state.token_usage = { 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens':
-		0 }
+	st.session_state.token_usage = { 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0 }
 
 if 'files' not in st.session_state:
 	st.session_state.files: List[ str ] = [ ]

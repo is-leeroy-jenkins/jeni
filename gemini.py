@@ -2727,7 +2727,9 @@ class Embeddings( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def create( self, text: str | List[ str ], model: str='gemini-embedding-2', dimensions: int=0, task_type: str='', title: str='', encoding_format: str='float' ) -> Union[ List[ float ], List[ List[ float ] ] ]:
+	def create( self, text: str | List[ str ], model: str='gemini-embedding-2',
+		dimensions: int=0, task_type: str='', title: str='',
+		encoding_format: str='float' ) -> Union[ List[ float ], List[ List[ float ] ] ]:
 		"""Create text embeddings.
 
 		Purpose:
@@ -2978,7 +2980,8 @@ class TTS( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def normalize_tts_prompt( self, text: str, speed: Optional[ float ]=None, instruct: Optional[ str ]=None ) -> str:
+	def normalize_tts_prompt( self, text: str, speed: Optional[ float ]=None,
+		instruct: Optional[ str ]=None ) -> str:
 		"""Build the controllable TTS prompt.
 
 		Purpose:
@@ -3025,7 +3028,8 @@ class TTS( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, voice: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, voice: str, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions speech-generation configuration.
 
 		Purpose:
@@ -3073,7 +3077,10 @@ class TTS( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def create_speech( self, text: str, filepath: str=None, model: str='gemini-3.8-flash-tts', format: str='audio/wav', speed: float=None, voice: str=None, frequency: float=None, presense: float=None, max_tokens: int=None, instruct: str=None, temperature: float=None, top_p: float=None ) -> bytes | str | None:
+	def create_speech( self, text: str, filepath: str=None, model: str='gemini-3.8-flash-tts',
+		format: str='audio/wav', speed: float=None, voice: str=None, frequency: float=None,
+		presense: float=None, max_tokens: int=None, instruct: str=None, temperature: float=None,
+		top_p: float=None ) -> bytes | str | None:
 		"""Generate speech through the Gemini Interactions API.
 
 		Purpose:
@@ -3212,7 +3219,9 @@ class Transcription( Gemini ):
 	response: Optional[ Any ]
 	generation_config: Dict[ str, Any ]
 	
-	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8, top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000, instruct: str=None ) -> None:
+	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8,
+		top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000,
+		instruct: str=None ) -> None:
 		"""Initialize the Transcription wrapper.
 
 		Purpose:
@@ -3394,7 +3403,8 @@ class Transcription( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[str, Any]:
+	def build_generation_config( self, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[str, Any]:
 		"""Build the transcription generation configuration.
 
 		Purpose:
@@ -3435,7 +3445,10 @@ class Transcription( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def transcribe( self, path: str, model: str='gemini-3.6-flash', language: str=None, mime_type: str=None, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, start_time: float=0.0, end_time: float=0.0, instruct: str=None ) -> str:
+	def transcribe( self, path: str, model: str='gemini-3.6-flash', language: str=None,
+		mime_type: str=None, temperature: float=None, top_p: float=None, frequency: float=None,
+		presence: float=None, max_tokens: int=None, start_time: float=0.0,
+		end_time: float=0.0, instruct: str=None ) -> str:
 		"""Transcribe audio through the Gemini Interactions API.
 
 		Purpose:
@@ -3577,7 +3590,9 @@ class Translation( Gemini ):
 	response: Optional[ Any ]
 	generation_config: Dict[ str, Any ]
 	
-	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8, top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000, instruct: str=None ) -> None:
+	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8,
+		top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000,
+		instruct: str=None ) -> None:
 		"""Initialize the Translation wrapper.
 
 		Purpose:
@@ -3700,7 +3715,8 @@ class Translation( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_prompt( self, target_language: str, source_language: str=None, start_time: float=0.0, end_time: float=0.0 ) -> str:
+	def build_prompt( self, target_language: str, source_language: str=None,
+		start_time: float=0.0, end_time: float=0.0 ) -> str:
 		"""Build the audio-translation prompt.
 
 		Purpose:
@@ -3763,7 +3779,8 @@ class Translation( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]:
 		"""Build the translation generation configuration.
 
 		Purpose:
@@ -3805,7 +3822,10 @@ class Translation( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def translate( self, path: str, target_language: str, model: str='gemini-3.6-flash', source_language: str=None, mime_type: str=None, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, start_time: float=0.0, end_time: float=0.0, instruct: str=None ) -> str:
+	def translate( self, path: str, target_language: str, model: str='gemini-3.6-flash',
+		source_language: str=None, mime_type: str=None, temperature: float=None, top_p: float=None,
+		frequency: float=None, presence: float=None, max_tokens: int=None, start_time: float=0.0,
+		end_time: float=0.0, instruct: str=None ) -> str:
 		"""Translate audio through the Gemini Interactions API.
 
 		Purpose:
@@ -4245,7 +4265,12 @@ class Files( Gemini ):
 			exception.method = 'list_files( self ) -> List[ File ]'
 			Logger( ).write( exception )
 			raise exception
-	def list( self, model: str='gemini-3.6-flash', top_p: float=0.8, top_k: int=50, temperature: float=0.5, frequency: float=0.0, presence: float=0.0, max_tokens: int=8192, tool_choice: str='auto', stops: List[ str ]=None, tools: List[ str ]=None, domains: List[ str ]=None, modalities: List[ str ]=None, media_resolution: str='media_resolution_medium' ) -> List[ str ]:
+	
+	def list( self, model: str='gemini-3.6-flash', top_p: float=0.8, top_k: int=50,
+		temperature: float=0.5, frequency: float=0.0, presence: float=0.0, max_tokens: int=8192,
+		tool_choice: str='auto', stops: List[ str ]=None, tools: List[ str ]=None,
+		domains: List[ str ]=None, modalities: List[ str ]=None,
+		media_resolution: str='media_resolution_medium' ) -> List[ str ]:
 		"""List configured Google Cloud Storage document objects.
 
 		Purpose:
@@ -4357,7 +4382,8 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def build_generation_config( self, temperature: float=None, top_p: float=None, max_tokens: int=None, stops: List[ str ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: float=None, top_p: float=None,
+		max_tokens: int=None, stops: List[ str ]=None ) -> Dict[ str, Any ]:
 		"""Build an Interactions generation configuration.
 
 		Purpose:
@@ -4467,7 +4493,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_document_interaction( self, prompt: str, filepaths: List[ str ], model: str, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_document_interaction( self, prompt: str, filepaths: List[ str ], model: str,
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Execute a document Interaction.
 
 		Purpose:
@@ -4564,7 +4592,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def summarize( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def summarize( self, prompt: str, filepath: str, model: str='gemini-3.6-flash',
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Summarize a local document through Interactions.
 
 		Purpose:
@@ -4615,7 +4645,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def search( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search( self, prompt: str, filepath: str, model: str='gemini-3.6-flash',
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Answer a question about a local document through Interactions.
 
 		Purpose:
@@ -4666,7 +4698,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def survey( self, prompt: str, filepaths: List[ str ], model: str='gemini-3.6-flash', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None ) -> str:
+	def survey( self, prompt: str, filepaths: List[ str ], model: str='gemini-3.6-flash',
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None ) -> str:
 		"""Analyze multiple local documents through Interactions.
 
 		Purpose:
@@ -4715,7 +4749,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str,
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Execute a Google Search or Google Maps Interaction.
 
 		Purpose:
@@ -4807,7 +4843,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def web_search( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def web_search( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None,
+		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
+		stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Generate a Google Search-grounded response.
 
 		Purpose:
@@ -4855,7 +4893,9 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None,
+		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
+		stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Generate a Google Maps-grounded response.
 
 		Purpose:
@@ -5625,7 +5665,9 @@ class CloudBuckets( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str,
+		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
+		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Execute a grounded Interactions request.
 
 		Purpose:
@@ -5742,7 +5784,9 @@ class CloudBuckets( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def web_search( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def web_search( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None,
+		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
+		stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Generate a Google Search-grounded response.
 
 		Purpose:
@@ -5786,7 +5830,9 @@ class CloudBuckets( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def search_maps( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search_maps( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None,
+		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
+		stops: List[ str ]=None, instruct: str=None ) -> str:
 		"""Generate a Google Maps-grounded response.
 
 		Purpose:
