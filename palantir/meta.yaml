@@ -22,7 +22,7 @@ requirements:
     - tiktoken
 
     # Numerical data and visualization
-    # Original: numpy==1.26.4; upgraded for Python 3.13
+    # Original: numpy==1.26.4;cd upgraded for Python 3.13
     - numpy>=2,<3
     - openpyxl
     - plotly
