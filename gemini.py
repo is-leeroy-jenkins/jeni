@@ -60,49 +60,129 @@ from google.genai.types import (Part, GenerateContentConfig, ImageConfig, Functi
 	GenerateImagesConfig, ThinkingConfig, EmbedContentConfig, Content, HttpOptions,
 	FileSearchStore, File, EmbedContentResponse)
 
-def throw_if( name: str, value: object, expected: Optional[ Union[ type, Tuple[ type, ... ] ] ]=None, minimum: Optional[ float ]=None, maximum: Optional[ float ]=None, pattern: Optional[ str ]=None, identifier: bool=False, whitespace: bool=False ) -> None:
-	"""Validate a provider argument.
+def throw_if( name: str, value: object ) -> None:
+	"""Validate a required argument.
 
 	Purpose:
-		Check required values without changing the caller's data.
+		Reject missing values while preserving zero and False.
 
 	Args:
-		name (str): Argument name for error messages.
+		name (str): Argument name.
 		value (object): Supplied argument.
-		expected (Optional[Union[type, Tuple[type, ...]]]): Accepted types, unrestricted by default.
-		minimum (Optional[float]): Inclusive lower bound, if supplied.
-		maximum (Optional[float]): Inclusive upper bound, if supplied.
-		pattern (Optional[str]): Full resource name expression, if supplied.
-		identifier (bool): Reject surrounding whitespace when true. Defaults to False.
-		whitespace (bool): Permit whitespace-only sequences. Defaults to False.
 
 	Returns:
-		None: Validation leaves the original value intact.
+		None: The argument is unchanged.
 
 	Raises:
-		TypeError: The argument has an incompatible type.
-		ValueError: The value is missing, malformed or outside its bounds.
+		ValueError: The argument is missing, blank or empty.
 	"""
 	if value is None:
 		raise ValueError( f'{name} is required.' )
-	if expected is not None and not isinstance( value, expected ):
-		raise TypeError( f'Invalid type for {name}. Expected {expected}.' )
-	if isinstance( value, str ):
-		if not value or (not whitespace and not value.strip( )):
-			raise ValueError( f'{name} cannot be empty.' )
-		if identifier and value != value.strip( ):
-			raise ValueError( f'{name} contains surrounding whitespace.' )
-		if pattern and not re.fullmatch( pattern, value ):
-			raise ValueError( f'Invalid resource name for {name}.' )
+	if isinstance( value, str ) and not value.strip( ):
+		raise ValueError( f'{name} cannot be empty.' )
 	if isinstance( value, (list, tuple, dict, set, bytes) ) and not value:
 		raise ValueError( f'{name} cannot be empty.' )
-	if minimum is not None or maximum is not None:
-		if isinstance( value, bool ) or (isinstance( value, float ) and not math.isfinite( value )):
-			raise ValueError( f'{name} must be a finite number.' )
-		if minimum is not None and value < minimum:
-			raise ValueError( f'{name} must be at least {minimum}.' )
-		if maximum is not None and value > maximum:
-			raise ValueError( f'{name} cannot exceed {maximum}.' )
+
+def validate_identifier( name: str, value: Optional[ str ] ) -> None:
+	"""Check identifier formatting.
+
+	Purpose:
+		Reject surrounding whitespace without modifying identifiers.
+
+	Args:
+		name (str): Argument name.
+		value (Optional[str]): Identifier to check when supplied.
+
+	Returns:
+		None: The identifier is unchanged.
+
+	Raises:
+		TypeError: The identifier is not a string.
+		ValueError: The identifier has surrounding whitespace.
+	"""
+	if value is None:
+		return
+	if not isinstance( value, str ):
+		raise TypeError( f'Invalid type for {name}. Expected {str}.' )
+	trimmed = value.strip( )
+	if trimmed and value != trimmed:
+		raise ValueError( f'{name} contains surrounding whitespace.' )
+
+def validate_number( name: str, value: Optional[ Union[ int, float ] ], minimum: float, maximum: Optional[ float ]=None, integer: bool=False ) -> None:
+	"""Check numeric bounds.
+
+	Purpose:
+		Enforce the inclusive limits of a provider setting.
+
+	Args:
+		name (str): Setting name.
+		value (Optional[Union[int, float]]): Number to check when supplied.
+		minimum (float): Lower bound.
+		maximum (Optional[float]): Optional upper bound.
+		integer (bool): Require an integer when true.
+
+	Returns:
+		None: The setting is unchanged.
+
+	Raises:
+		TypeError: The supplied type is incompatible.
+		ValueError: The number is nonfinite, Boolean or outside the limits.
+	"""
+	expected = int if integer else (int, float)
+	if value is None:
+		return
+	if not isinstance( value, expected ):
+		raise TypeError( f'Invalid type for {name}. Expected {expected}.' )
+	if isinstance( value, bool ) or (isinstance( value, float ) and not math.isfinite( value )):
+		raise ValueError( f'{name} must be a finite number.' )
+	if value < minimum:
+		raise ValueError( f'{name} must be at least {minimum}.' )
+	if maximum is not None and value > maximum:
+		raise ValueError( f'{name} cannot exceed {maximum}.' )
+
+def build_sampling_config( temperature: Optional[ float ], top_p: Optional[ float ], max_tokens: Optional[ int ], stops: List[ str ] ) -> Dict[ str, Any ]:
+	"""Build validated sampling settings.
+
+	Purpose:
+		Check settings before storing them on a provider.
+
+	Args:
+		temperature (Optional[float]): Sampling temperature.
+		top_p (Optional[float]): Probability threshold.
+		max_tokens (Optional[int]): Output limit, zero omits the limit.
+		stops (List[str]): Stop sequences, including literal whitespace.
+
+	Returns:
+		Dict[str, Any]: Validated request settings.
+
+	Raises:
+		TypeError: A setting has an incompatible type.
+		ValueError: A setting is invalid.
+	"""
+	config = { }
+	if temperature is not None:
+		validate_number( 'temperature', temperature, 0, 2 )
+		throw_if( 'temperature', temperature )
+		config[ 'temperature' ] = temperature
+	if top_p is not None:
+		validate_number( 'top_p', top_p, 0, 1 )
+		throw_if( 'top_p', top_p )
+		config[ 'top_p' ] = top_p
+	if max_tokens is not None:
+		validate_number( 'max_tokens', max_tokens, 0, integer=True )
+		throw_if( 'max_tokens', max_tokens )
+		if max_tokens:
+			config[ 'max_output_tokens' ] = max_tokens
+	if not isinstance( stops, list ):
+		raise TypeError( 'Expected a list for stops.' )
+	if stops:
+		for sequence in stops:
+			if sequence is not None and not isinstance( sequence, str ):
+				raise TypeError( f'Invalid type for stop sequence. Expected {str}.' )
+			if sequence is None or not sequence.isspace( ):
+				throw_if( 'stop sequence', sequence )
+		config[ 'stop_sequences' ] = stops.copy( )
+	return config
 
 def encode_image( image_path: str ) -> str:
 	"""Encode a local image file as base64 text.
@@ -118,7 +198,8 @@ def encode_image( image_path: str ) -> str:
 		Base64-encoded image content.
 	"""
 	try:
-		throw_if( 'image_path', image_path, str, identifier=True )
+		validate_identifier( 'image_path', image_path )
+		throw_if( 'image_path', image_path )
 		with open( image_path, 'rb' ) as image_file:
 			return base64.b64encode( image_file.read( ) ).decode( 'utf-8' )
 	except Exception as e:
@@ -253,24 +334,7 @@ class Gemini( ):
 			Error: A sampling control is invalid.
 		"""
 		try:
-			config = { }
-			if self.temperature is not None:
-				throw_if( 'temperature', self.temperature, (int, float), 0, 2 )
-				config[ 'temperature' ] = self.temperature
-			if self.top_p is not None:
-				throw_if( 'top_p', self.top_p, (int, float), 0, 1 )
-				config[ 'top_p' ] = self.top_p
-			if self.max_tokens is not None:
-				throw_if( 'max_tokens', self.max_tokens, int, minimum=0 )
-				if self.max_tokens:
-					config[ 'max_output_tokens' ] = self.max_tokens
-			if not isinstance( self.stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
-			if self.stops:
-				for sequence in self.stops:
-					throw_if( 'stop sequence', sequence, str, whitespace=True )
-				config[ 'stop_sequences' ] = self.stops.copy( )
-			return config
+			return build_sampling_config( self.temperature, self.top_p, self.max_tokens, self.stops )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -549,7 +613,8 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 
 			options = [ 'google_search', 'url_context', 'file_search', 'code_execution', ]
 			
@@ -582,7 +647,8 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 
 			maps_models = self.model_options + [ 'gemini-3.5-flash' ]
 			return model in maps_models
@@ -653,13 +719,15 @@ class Chat( Gemini ):
 		try:
 			if context is not None and not isinstance( context, list ):
 				raise TypeError( 'Expected a list for context.' )
-			self.context = context if context is not None else [ ]
 			history_steps: List[ Dict[ str, Any ] ] = [ ]
 			
-			for message in self.context:
-				throw_if( 'message', message, dict )
+			for message in context or [ ]:
+				if message is not None and not isinstance( message, dict ):
+					raise TypeError( f'Invalid type for message. Expected {dict}.' )
+				throw_if( 'message', message )
 				if 'type' in message:
-					throw_if( 'type', message[ 'type' ], str, identifier=True )
+					validate_identifier( 'type', message[ 'type' ] )
+					throw_if( 'type', message[ 'type' ] )
 					history_steps.append( self.normalize_value( message ) )
 					continue
 
@@ -667,10 +735,14 @@ class Chat( Gemini ):
 				if role not in ('user', 'assistant', 'model'):
 					raise ValueError( 'Invalid conversation role.' )
 				content = message.get( 'content' )
-				throw_if( 'content', content, (str, list) )
+				if content is not None and not isinstance( content, (str, list) ):
+					raise TypeError( f'Invalid type for content. Expected {(str, list)}.' )
+				throw_if( 'content', content )
 				if isinstance( content, list ):
 					for item in content:
-						throw_if( 'message text', item, str )
+						if item is not None and not isinstance( item, str ):
+							raise TypeError( f'Invalid type for message text. Expected {str}.' )
+						throw_if( 'message text', item )
 					content = '\n'.join( content )
 				step_type = 'user_input' if role == 'user' else 'model_output'
 				history_steps.append( { 'type': step_type, 'content': [ { 'type': 'text', 'text': content } ] } )
@@ -705,12 +777,12 @@ class Chat( Gemini ):
 		try:
 			if urls is not None and not isinstance( urls, list ):
 				raise TypeError( 'Expected a list for urls.' )
-			self.urls = urls if urls is not None else [ ]
-			self.max_urls = max_urls
-			throw_if( 'max_urls', self.max_urls, int, minimum=0 )
+			validate_number( 'max_urls', max_urls, 0, integer=True )
+			throw_if( 'max_urls', max_urls )
 			normalized_urls: List[ str ] = [ ]
-			for url in self.urls:
-				throw_if( 'url', url, str, identifier=True )
+			for url in urls or [ ]:
+				validate_identifier( 'url', url )
+				throw_if( 'url', url )
 				if any( char.isspace( ) for char in url ):
 					raise ValueError( 'Expected a URL without spaces.' )
 				parsed = urlsplit( url )
@@ -720,9 +792,10 @@ class Chat( Gemini ):
 				if url not in normalized_urls:
 					normalized_urls.append( url )
 			
-			if self.max_urls > 0:
-				normalized_urls = normalized_urls[ :self.max_urls ]
+			if max_urls > 0:
+				normalized_urls = normalized_urls[ :max_urls ]
 			
+			self.max_urls = max_urls
 			self.urls = normalized_urls
 			return self.urls
 		except Exception as e:
@@ -755,17 +828,19 @@ class Chat( Gemini ):
 			ValueError: Raised when ``prompt`` is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			self.prompt = prompt
+			if content:
+				if content is not None and not isinstance( content, str ):
+					raise TypeError( f'Invalid type for content. Expected {str}.' )
+				throw_if( 'content', content )
 			self.content_block = content
-			self.context = context if context is not None else [ ]
-			self.urls = urls if urls is not None else [ ]
-			self.max_urls = max_urls
-			self.input_steps = self.normalize_context( self.context )
-			self.urls = self.build_urls( self.urls, self.max_urls )
+			self.input_steps = self.normalize_context( context )
+			self.urls = self.build_urls( urls, max_urls )
 			current_parts: List[ str ] = [ ]
 			if self.content_block:
-				throw_if( 'content', self.content_block, str )
 				current_parts.append( self.content_block )
 			
 			if self.urls:
@@ -811,6 +886,9 @@ class Chat( Gemini ):
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
+			validate_number( 'top_k', top_k, 0, 0, integer=True )
+			throw_if( 'top_k', top_k )
+			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.top_k = top_k
@@ -818,21 +896,20 @@ class Chat( Gemini ):
 
 			self.stops = stops if stops is not None else [ ]
 			self.reasoning = reasoning
-			self.tool_choice = tool_choice
-			throw_if( 'top_k', self.top_k, int, 0, 0 )
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 
 			thinking_level = self.reasoning.lower( ) if self.reasoning else ''
 			
 			if thinking_level not in ('', 'thinking_level_unspecified', 'unspecified',):
 				self.generation_config[ 'thinking_level' ] = thinking_level
 			
-			tool_choice_value = self.tool_choice or ''
+			tool_choice_value = tool_choice or ''
 			
 			if tool_choice_value:
 				if tool_choice_value not in self.choice_options:
 					raise ValueError( 'Unsupported tool choice.' )
 				self.generation_config[ 'tool_choice' ] = tool_choice_value
+			self.tool_choice = tool_choice
 			
 			return self.generation_config
 		except Exception as e:
@@ -912,14 +989,14 @@ class Chat( Gemini ):
 			self.response_schema = response_schema
 			if modalities is not None and not isinstance( modalities, list ):
 				raise TypeError( 'Expected a list for modalities.' )
-			self.response_modalities = modalities if modalities is not None else [ ]
 			self.response_schema = self.parse_response_schema( self.response_schema )
 			response_mime_type = self.response_format
 			normalized_modalities = [ ]
-			for modality in self.response_modalities:
-				throw_if( 'modality', modality, str, identifier=True )
+			for modality in modalities or [ ]:
+				validate_identifier( 'modality', modality )
+				throw_if( 'modality', modality )
 				normalized_modalities.append( modality.lower( ) )
-			
+			self.response_modalities = modalities if modalities is not None else [ ]
 			if normalized_modalities and 'text' not in normalized_modalities:
 				self.interaction_response_format = None
 				return None
@@ -969,19 +1046,24 @@ class Chat( Gemini ):
 		try:
 			if tools is not None and not isinstance( tools, list ):
 				raise TypeError( 'Expected a list for tools.' )
-			self.tools = tools if tools is not None else [ ]
 			if urls is not None and not isinstance( urls, list ):
 				raise TypeError( 'Expected a list for urls.' )
-			self.urls = urls if urls is not None else [ ]
 			if file_search_store_names is not None and not isinstance( file_search_store_names, list ):
 				raise TypeError( 'Expected a list for file_search_store_names.' )
-			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
-			selected_tools = self.tools
+			selected_tools = tools if tools is not None else [ ]
 			supported = self.get_supported_tools( self.model )
 			if any( tool not in supported for tool in selected_tools ):
 				raise ValueError( 'Unsupported tool for the selected model.' )
-			for store in self.file_search_store_names:
-				throw_if( 'store_id', store, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
+			for store in file_search_store_names or [ ]:
+				if store is not None and not isinstance( store, str ):
+					raise TypeError( f'Invalid type for store_id. Expected {str}.' )
+				throw_if( 'store_id', store )
+				if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store ):
+					raise ValueError( 'Invalid resource name for store_id.' )
+
+			self.tools = selected_tools
+			self.urls = urls if urls is not None else [ ]
+			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
 			self.tool_objects = [ ]
 			
 			if 'google_search' in selected_tools:
@@ -1030,8 +1112,11 @@ class Chat( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'source', source, dict )
-			throw_if( 'default_type', default_type, str, identifier=True )
+			if source is not None and not isinstance( source, dict ):
+				raise TypeError( f'Invalid type for source. Expected {dict}.' )
+			throw_if( 'source', source )
+			validate_identifier( 'default_type', default_type )
+			throw_if( 'default_type', default_type )
 
 
 			source_type = source.get( 'type' ) or default_type
@@ -1154,7 +1239,7 @@ class Chat( Gemini ):
 			self.content_response = self.interaction
 			self.interaction_id = self.interaction.id
 			self.steps = list( self.interaction.steps or [ ] )
-			self.output_text = str( self.interaction.output_text or '' ).strip( )
+			self.output_text = ( self.interaction.output_text or '' ).strip( )
 			self.grounding_sources = self.extract_grounding_sources( self.interaction )
 		except Exception as e:
 			exception = Error( e )
@@ -1224,7 +1309,9 @@ class Chat( Gemini ):
 			Error: Raised when streaming execution or event handling fails.
 		"""
 		try:
-			throw_if( 'request', self.request, dict )
+			if self.request is not None and not isinstance( self.request, dict ):
+				raise TypeError( f'Invalid type for request. Expected {dict}.' )
+			throw_if( 'request', self.request )
 			throw_if( 'client', self.client )
 			self.request[ 'stream' ] = True
 			steps = { }
@@ -1338,62 +1425,60 @@ class Chat( Gemini ):
 			ValueError: Raised when a required prompt, model, or API key is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'model', model, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 			self.prompt = prompt
 			self.model = model
-			throw_if( 'number', number, int, 0, 1 )
+			validate_number( 'number', number, 0, 1, integer=True )
+			throw_if( 'number', number )
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
 			self.number = number
 			self.candidate_count = self.number
-			self.temperature = temperature
-			self.top_p = top_p
-			self.top_k = top_k
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
-			self.max_tokens = max_tokens
-			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 			self.response_format = response_format
-			self.tools = tools if tools is not None else [ ]
-			self.tool_choice = tool_choice
 			self.reasoning = reasoning
-			self.response_modalities = modalities if modalities is not None else [ ]
-			self.media_resolution = media_resolution
-			self.context = context if context is not None else [ ]
-			self.content_block = content
-			self.urls = urls if urls is not None else [ ]
-			self.max_urls = max_urls
 			self.response_schema = response_schema
-			self.safety_profile = safety_profile
-			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
-			throw_if( 'stream', stream, bool )
+			if stream is not None and not isinstance( stream, bool ):
+				raise TypeError( f'Invalid type for stream. Expected {bool}.' )
+			throw_if( 'stream', stream )
 			if stream_handler is not None and not callable( stream_handler ):
 				raise TypeError( 'Expected a Boolean stream flag and an optional callback.' )
 			if media_resolution:
 				raise ValueError( 'Text interactions do not accept media resolution.' )
+			if safety_profile and safety_profile not in ( 'OFF', 'BLOCK_NONE', 'BLOCK_ONLY_HIGH', 'BLOCK_MEDIUM_AND_ABOVE', 'BLOCK_LOW_AND_ABOVE' ):
+				raise ValueError( 'Invalid safety profile.' )
+			self.safety_profile = safety_profile
+			self.media_resolution = media_resolution
 			self.stream = stream
 			self.stream_handler = stream_handler
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
-			self.input_steps = self.build_input( prompt=self.prompt, content=self.content_block,
-				context=self.context, urls=self.urls, max_urls=self.max_urls )
+			self.input_steps = self.build_input( prompt=self.prompt, content=content,
+				context=context, urls=urls, max_urls=max_urls )
 			
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, top_k=self.top_k, max_tokens=self.max_tokens, stops=self.stops,
-				reasoning=self.reasoning, tool_choice=self.tool_choice )
+			self.generation_config = self.build_generation_config( temperature=temperature,
+				top_p=top_p, top_k=top_k, max_tokens=max_tokens, stops=stops,
+				reasoning=self.reasoning, tool_choice=tool_choice )
 			
 			self.interaction_response_format = self.build_response_format(
 				response_format=self.response_format, response_schema=self.response_schema,
-				modalities=self.response_modalities )
+				modalities=modalities )
 			
-			self.tool_objects = self.build_tools( tools=self.tools, urls=self.urls,
-				file_search_store_names=self.file_search_store_names )
+			self.tool_objects = self.build_tools( tools=tools, urls=self.urls,
+				file_search_store_names=file_search_store_names )
 			
 			
 			self.request = { 'model': self.model, 'input': self.input_steps, 'stream': self.stream,
@@ -1412,8 +1497,6 @@ class Chat( Gemini ):
 				self.request[ 'response_format' ] = (self.interaction_response_format)
 			
 			if self.safety_profile:
-				if self.safety_profile not in ( 'OFF', 'BLOCK_NONE', 'BLOCK_ONLY_HIGH', 'BLOCK_MEDIUM_AND_ABOVE', 'BLOCK_LOW_AND_ABOVE' ):
-					raise ValueError( 'Invalid safety profile.' )
 				self.safety_settings = [ { 'type': category, 'threshold': self.safety_profile.lower( ) }
 					for category in ( 'hate_speech', 'dangerous_content', 'harassment', 'sexually_explicit' ) ]
 				self.request[ 'safety_settings' ] = self.safety_settings
@@ -1704,7 +1787,7 @@ class Images( Gemini ):
 		Returns:
 			List[str]: Supported output-image sizes.
 		"""
-		return list( self.size_options )
+		return self.size_options
 	
 	def supports_image_size( self, model: str ) -> bool:
 		"""Return whether the selected model supports explicit image size.
@@ -1723,7 +1806,8 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 
 			image_size_models = { 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image',
 				'gemini-3-pro-image', }
@@ -1753,7 +1837,8 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 
 			search_grounding_models = { 'gemini-3.1-flash-image', 'gemini-3-pro-image', }
 			return model in search_grounding_models
@@ -1782,7 +1867,8 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 
 			return model == 'gemini-3.1-flash-image'
 		except Exception as e:
@@ -1811,12 +1897,14 @@ class Images( Gemini ):
 			Error: Raised when response-mode normalization fails.
 		"""
 		try:
-			self.response_mode = response_modalities
-			throw_if( 'image_only', image_only, bool )
-			self.image_only = image_only
-			mode_name = self.response_mode.lower( ) if self.response_mode else ''
+			if image_only is not None and not isinstance( image_only, bool ):
+				raise TypeError( f'Invalid type for image_only. Expected {bool}.' )
+			throw_if( 'image_only', image_only )
+			mode_name = response_modalities.lower( ) if response_modalities else ''
 			if mode_name and mode_name not in self.modality_options:
 				raise ValueError( 'Unsupported response modality.' )
+			self.response_mode = response_modalities
+			self.image_only = image_only
 			if mode_name == 'text_and_image':
 				return [ 'text', 'image', ]
 			
@@ -1856,7 +1944,8 @@ class Images( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.file_path = path
 			file_suffix = Path( self.file_path ).suffix.lower( )
 			if file_suffix in ('.jpg', '.jpeg'):
@@ -1896,8 +1985,13 @@ class Images( Gemini ):
 			ValueError: Raised when ``prompt`` is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			self.prompt = prompt
+			if path:
+				validate_identifier( 'path', path )
+				throw_if( 'path', path )
 			self.file_path = path
 			self.input_content = [ { 'type': 'text', 'text': self.prompt, }, ]
 			if self.file_path:
@@ -1936,11 +2030,12 @@ class Images( Gemini ):
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
+			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
 			self.max_output_tokens = self.max_tokens
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
@@ -1971,13 +2066,11 @@ class Images( Gemini ):
 			Error: Raised when response-format construction fails.
 		"""
 		try:
-			self.response_mode = response_modalities
-			self.image_only = image_only
 			self.aspect_ratio = aspect
 			self.size = resolution
 			self.output_mime_type = output_mime_type
 			self.response_modalities = self.normalize_response_modalities(
-				response_modalities=self.response_mode, image_only=self.image_only )
+				response_modalities=response_modalities, image_only=image_only )
 			response_formats: List[ Dict[ str, Any ] ] = [ ]
 			for modality in self.response_modalities:
 				if modality == 'text':
@@ -2034,8 +2127,12 @@ class Images( Gemini ):
 			Error: Raised when grounding-tool construction fails.
 		"""
 		try:
-			throw_if( 'grounded', grounded, bool )
-			throw_if( 'image_search', image_search, bool )
+			if grounded is not None and not isinstance( grounded, bool ):
+				raise TypeError( f'Invalid type for grounded. Expected {bool}.' )
+			throw_if( 'grounded', grounded )
+			if image_search is not None and not isinstance( image_search, bool ):
+				raise TypeError( f'Invalid type for image_search. Expected {bool}.' )
+			throw_if( 'image_search', image_search )
 			self.grounded = grounded
 			self.image_search = image_search
 			self.tool_objects = [ ]
@@ -2126,7 +2223,7 @@ class Images( Gemini ):
 		try:
 			throw_if( 'interaction', interaction )
 			self.interaction = interaction
-			self.output_text = str( self.interaction.output_text or '' ).strip( )
+			self.output_text = ( self.interaction.output_text or '' ).strip( )
 			return self.output_text or None
 		except Exception as e:
 			exception = Error( e )
@@ -2210,49 +2307,48 @@ class Images( Gemini ):
 			ValueError: Raised when ``prompt``, ``model``, or the API key is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'model', model, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 			self.prompt = prompt
+			if model not in self.model_options:
+				raise ValueError( 'Unsupported image model.' )
 			self.model = model
-			self.file_path = path
 			self.aspect_ratio = aspect
-			throw_if( 'number', number, int, 0, 1 )
+			validate_number( 'number', number, 0, 1, integer=True )
+			throw_if( 'number', number )
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
 			self.number = number
-			self.temperature = temperature
-			self.top_p = top_p
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
-			self.max_output_tokens = max_tokens
 			self.size = resolution
 			self.instructions = instruct
 			self.output_mime_type = output_mime_type
-			self.response_mode = response_modalities
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported image model.' )
 			if grounded and not self.supports_search_grounding( self.model ):
 				raise ValueError( 'Search grounding is unavailable for this model.' )
 			if image_search and not self.supports_image_search( self.model ):
 				raise ValueError( 'Image search is unavailable for this model.' )
-			self.image_only = image_only
-			self.grounded = grounded
-			self.image_search = image_search
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
-			self.input_content = self.build_image_input( prompt=self.prompt, path=self.file_path )
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, max_tokens=self.max_output_tokens )
+			self.input_content = self.build_image_input( prompt=self.prompt, path=path )
+			self.generation_config = self.build_generation_config( temperature=temperature,
+				top_p=top_p, max_tokens=max_tokens )
 			
 			self.response_format_value = self.build_response_format(
-				response_modalities=self.response_mode, image_only=self.image_only,
+				response_modalities=response_modalities, image_only=image_only,
 				aspect=self.aspect_ratio, resolution=self.size,
 				output_mime_type=self.output_mime_type )
 			
-			self.tool_objects = self.build_grounding_tools( grounded=self.grounded,
-				image_search=self.image_search )
+			self.tool_objects = self.build_grounding_tools( grounded=grounded,
+				image_search=image_search )
 			
 			self.request = { 'model': self.model, 'input': self.input_content,
 				'response_format': self.response_format_value, 'store': False, }
@@ -2364,7 +2460,9 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			self.interaction = self.execute_interaction( prompt=prompt, model=model, path=None,
 				aspect=aspect, number=number, temperature=temperature, top_p=top_p,
 				frequency=frequency, presence=presence, max_tokens=max_tokens,
@@ -2414,8 +2512,11 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'path', path, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2467,8 +2568,11 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'path', path, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2608,6 +2712,7 @@ class Embeddings( Gemini ):
 			ValueError: Raised when dimensionality exceeds the supported application range.
 		"""
 		try:
+			throw_if( 'dimensions', dimensions )
 			if type( dimensions ) is not int or (dimensions != 0 and not 128 <= dimensions <= 3072):
 				raise ValueError( 'Dimensions must be 0 (default) or an integer from 128 to 3072.' )
 			self.dimensions = dimensions or None
@@ -2638,11 +2743,15 @@ class Embeddings( Gemini ):
 			ValueError: Raised when no usable text remains.
 		"""
 		try:
-			throw_if( 'text', text, (str, list) )
+			if text is not None and not isinstance( text, (str, list) ):
+				raise TypeError( f'Invalid type for text. Expected {(str, list)}.' )
+			throw_if( 'text', text )
+			if isinstance( text, list ):
+				for item in text:
+					if item is not None and not isinstance( item, str ):
+						raise TypeError( f'Invalid type for chunk. Expected {str}.' )
+					throw_if( 'chunk', item )
 			self.input_text = text
-			if isinstance( self.input_text, list ):
-				for item in self.input_text:
-					throw_if( 'chunk', item, str )
 			self.contents = self.input_text
 			return self.contents
 		except Exception as e:
@@ -2674,13 +2783,14 @@ class Embeddings( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model, str, identifier=True )
-			self.model = model
-			self.dimensions = self.normalize_dimensions( dimensions )
-			if self.model not in self.model_options or task_type not in self.task_options:
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
+			if model not in self.model_options or task_type not in self.task_options:
 				raise ValueError( 'Unsupported embedding model or task.' )
 			if not isinstance( title, str ) or (title and task_type != 'RETRIEVAL_DOCUMENT'):
 				raise ValueError( 'A title requires a retrieval document.' )
+			self.dimensions = self.normalize_dimensions( dimensions )
+			self.model = model
 			self.task_type = task_type
 			self.title = title
 			self.config_values = { }
@@ -2765,20 +2875,17 @@ class Embeddings( Gemini ):
 			ValueError: Raised when required input, model, API key, or encoding is invalid.
 		"""
 		try:
-			throw_if( 'text', text, (str, list) )
-			throw_if( 'model', model, str, identifier=True )
-			self.input_text = text
-			self.model = model
-			self.dimensions = dimensions
-			self.task_type = task_type
-			self.title = title
-			self.encoding_format = encoding_format
-			if self.encoding_format != 'float':
+			if text is not None and not isinstance( text, (str, list) ):
+				raise TypeError( f'Invalid type for text. Expected {(str, list)}.' )
+			throw_if( 'text', text )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
+			if encoding_format != 'float':
 				raise ValueError( 'The Gemini embeddings API returns float vectors only.' )
 			
-			self.contents = self.normalize_contents( self.input_text )
-			self.embedding_config = self.build_embedding_config( model=self.model,
-				dimensions=self.dimensions, task_type=self.task_type, title=self.title )
+			self.encoding_format = encoding_format
+			self.contents = self.normalize_contents( text )
+			self.embedding_config = self.build_embedding_config( model=model, dimensions=dimensions, task_type=task_type, title=title )
 			if self.model == 'gemini-embedding-2':
 				tasks = { 'RETRIEVAL_QUERY': 'search result', 'QUESTION_ANSWERING': 'question answering',
 					'FACT_VERIFICATION': 'fact checking', 'CODE_RETRIEVAL_QUERY': 'code retrieval',
@@ -2792,7 +2899,8 @@ class Embeddings( Gemini ):
 					elif self.task_type:
 						chunk = f'task: {tasks[ self.task_type ]} | query: {chunk}'
 					self.contents.append( Content( parts=[ Part( text=chunk ) ] ) )
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			self.response = self.client.models.embed_content( model=self.model,
@@ -2958,10 +3066,15 @@ class TTS( Gemini ):
 			ValueError: Raised when ``pcm_data`` is missing.
 		"""
 		try:
-			throw_if( 'pcm_data', pcm_data, bytes )
-			throw_if( 'rate', rate, int, minimum=1 )
-			throw_if( 'channels', channels, int, minimum=1 )
-			throw_if( 'sample_width', sample_width, int, 1, 4 )
+			if pcm_data is not None and not isinstance( pcm_data, bytes ):
+				raise TypeError( f'Invalid type for pcm_data. Expected {bytes}.' )
+			throw_if( 'pcm_data', pcm_data )
+			validate_number( 'rate', rate, 1, integer=True )
+			throw_if( 'rate', rate )
+			validate_number( 'channels', channels, 1, integer=True )
+			throw_if( 'channels', channels )
+			validate_number( 'sample_width', sample_width, 1, 4, integer=True )
+			throw_if( 'sample_width', sample_width )
 			self.pcm_data = pcm_data
 			self.sample_rate = rate
 			self.channel_count = channels
@@ -2998,9 +3111,10 @@ class TTS( Gemini ):
 			Error: Raised when voice normalization fails.
 		"""
 		try:
-			self.voice = 'Kore' if voice is None else voice
-			if self.voice not in self.voice_options:
+			active_voice = 'Kore' if voice is None else voice
+			if active_voice not in self.voice_options:
 				raise ValueError( 'Unsupported Gemini voice.' )
+			self.voice = active_voice
 			return self.voice
 		except Exception as e:
 			exception = Error( e )
@@ -3030,17 +3144,24 @@ class TTS( Gemini ):
 			ValueError: Raised when ``text`` is missing.
 		"""
 		try:
-			throw_if( 'text', text, str )
+			if text is not None and not isinstance( text, str ):
+				raise TypeError( f'Invalid type for text. Expected {str}.' )
+			throw_if( 'text', text )
+			if instruct is not None and instruct != '':
+				if instruct is not None and not isinstance( instruct, str ):
+					raise TypeError( f'Invalid type for instruct. Expected {str}.' )
+				throw_if( 'instruct', instruct )
+			if speed is not None:
+				validate_number( 'speed', speed, 0 )
+				throw_if( 'speed', speed )
 			self.text = text
 			self.speed = speed
 			self.instructions = instruct
 			prompt_parts: List[ str ] = [ ]
 			if self.instructions is not None and self.instructions != '':
-				throw_if( 'instruct', self.instructions, str )
 				prompt_parts.append( self.instructions )
 			
 			if self.speed is not None:
-				throw_if( 'speed', self.speed, (int, float), minimum=0 )
 				if self.speed < 0.9:
 					prompt_parts.append( 'Read the following text slowly and clearly.' )
 				
@@ -3080,12 +3201,14 @@ class TTS( Gemini ):
 			ValueError: Raised when ``voice`` is missing.
 		"""
 		try:
-			throw_if( 'voice', voice, str, identifier=True )
+			validate_identifier( 'voice', voice )
+			throw_if( 'voice', voice )
 			self.voice = voice
+			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 			self.generation_config[ 'speech_config' ] = [ { 'voice': self.voice } ]
 			return self.generation_config
 		except Exception as e:
@@ -3126,41 +3249,41 @@ class TTS( Gemini ):
 			ValueError: Raised when required input is missing or no audio is returned.
 		"""
 		try:
-			throw_if( 'text', text, str )
+			if text is not None and not isinstance( text, str ):
+				raise TypeError( f'Invalid type for text. Expected {str}.' )
+			throw_if( 'text', text )
 			self.text = text
 			if filepath is not None:
-				throw_if( 'filepath', filepath, str, identifier=True )
+				validate_identifier( 'filepath', filepath )
+				throw_if( 'filepath', filepath )
 			self.audio_path = filepath
-			self.model = model
-			self.response_format = format
-			self.speed = speed
-			self.voice = voice
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presense is not None:
-				throw_if( 'presense', presense, (int, float), 0, 0 )
+				validate_number( 'presense', presense, 0, 0 )
+				throw_if( 'presense', presense )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presense
-			self.max_tokens = max_tokens
-			self.instructions = instruct
-			self.temperature = temperature
-			self.top_p = top_p
 			
-			if self.response_format != 'audio/wav':
+			if format != 'audio/wav':
 				raise ValueError( 'Gemini TTS wrapper supports WAV output only.' )
 			
-			if self.model not in self.model_options:
-				raise ValueError( f'Unsupported Gemini TTS model: {self.model}' )
+			if model not in self.model_options:
+				raise ValueError( f'Unsupported Gemini TTS model: {model}' )
 			
-			self.input_text = self.normalize_tts_prompt( text=self.text, speed=self.speed,
-				instruct=self.instructions )
+			self.model = model
+			self.response_format = format
+			self.input_text = self.normalize_tts_prompt( text=self.text, speed=speed,
+				instruct=instruct )
 			
-			self.voice = self.normalize_voice( self.voice )
+			self.voice = self.normalize_voice( voice )
 			
 			self.generation_config = self.build_generation_config( voice=self.voice,
-				temperature=self.temperature, top_p=self.top_p, max_tokens=self.max_tokens )
+				temperature=temperature, top_p=top_p, max_tokens=max_tokens )
 			
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
@@ -3221,7 +3344,9 @@ def execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -
 		Error: The provider or its request is invalid.
 	"""
 	try:
-		throw_if( 'provider', provider, (Transcription, Translation) )
+		if provider is not None and not isinstance( provider, (Transcription, Translation) ):
+			raise TypeError( f'Invalid type for provider. Expected {(Transcription, Translation)}.' )
+		throw_if( 'provider', provider )
 		provider.client = genai.Client( vertexai=False, api_key=provider.api_key, http_options=provider.http_options )
 		provider.uploaded_file = provider.client.files.upload( file=provider.file_path, config={ 'mime_type': provider.mime_type } )
 		try:
@@ -3233,8 +3358,10 @@ def execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -
 				provider.uploaded_file = provider.client.files.get( name=provider.uploaded_file.name )
 			if provider.uploaded_file.state != types.FileState.ACTIVE:
 				raise ValueError( 'Audio processing failed.' )
-			provider.file_uri = provider.uploaded_file.uri
-			throw_if( 'file_uri', provider.file_uri, str, identifier=True )
+			file_uri = provider.uploaded_file.uri
+			validate_identifier( 'file_uri', file_uri )
+			throw_if( 'file_uri', file_uri )
+			provider.file_uri = file_uri
 			provider.uploaded_mime_type = provider.uploaded_file.mime_type or provider.mime_type
 
 			provider.request = { 'model': provider.model,
@@ -3420,7 +3547,8 @@ class Transcription( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.file_path = path
 			self.mime_type = mime_type
 			file_suffix = Path( self.file_path ).suffix.lower( )
@@ -3460,18 +3588,20 @@ class Transcription( Gemini ):
 		"""
 		try:
 			self.language = language
+			validate_number( 'start_time', start_time, 0 )
+			throw_if( 'start_time', start_time )
+			validate_number( 'end_time', end_time, 0 )
+			throw_if( 'end_time', end_time )
+			if end_time and end_time <= start_time:
+				raise ValueError( 'Audio end time must follow start time.' )
 			self.start_time = start_time
 			self.end_time = end_time
-			throw_if( 'start_time', start_time, (int, float), minimum=0 )
-			throw_if( 'end_time', end_time, (int, float), minimum=0 )
-			if self.end_time and self.end_time <= self.start_time:
-				raise ValueError( 'Audio end time must follow start time.' )
 			prompt_parts: List[ str ] = [
 				'Transcribe the spoken content in this audio accurately.',
 				'Return only the transcript unless the supplied instructions require '
 				'additional formatting.', ]
 			
-			language_name = str( self.language or '' ).strip( )
+			language_name = ( self.language or '' ).strip( )
 			
 			if language_name and language_name.lower( ) != 'auto detect':
 				prompt_parts.append( f'The expected spoken language is '
@@ -3518,10 +3648,11 @@ class Transcription( Gemini ):
 			Error: Raised when configuration construction fails.
 		"""
 		try:
+			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
@@ -3561,35 +3692,38 @@ class Transcription( Gemini ):
 			ValueError: Raised when required input is missing or the transcript is empty.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.file_path = path
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 			self.model = model
 			self.language = language
 			self.mime_type = mime_type
-			self.temperature = (temperature if temperature is not None else self.temperature)
-			self.top_p = top_p if top_p is not None else self.top_p
+			active_temperature = (temperature if temperature is not None else self.temperature)
+			active_top_p = top_p if top_p is not None else self.top_p
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
-			self.max_tokens = (max_tokens if max_tokens is not None else self.max_tokens)
-			self.start_time = start_time
-			self.end_time = end_time
+			active_max_tokens = (max_tokens if max_tokens is not None else self.max_tokens)
 			self.instructions = (instruct if instruct is not None else self.instructions)
 			self.mime_type = self.normalize_mime_type( path=self.file_path,
 				mime_type=self.mime_type )
-			self.prompt = self.build_prompt( language=self.language, start_time=self.start_time,
-				end_time=self.end_time )
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, max_tokens=self.max_tokens )
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			self.prompt = self.build_prompt( language=self.language, start_time=start_time,
+				end_time=end_time )
+			self.generation_config = self.build_generation_config( temperature=active_temperature,
+				top_p=active_top_p, max_tokens=active_max_tokens )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			
 			execute_audio_interaction( self )
-			self.transcript = str( self.interaction.output_text or '' ).strip( )
+			self.transcript = ( self.interaction.output_text or '' ).strip( )
 
 			if not self.transcript:
 				raise ValueError( 'Gemini returned an empty transcription.' )
@@ -3756,7 +3890,8 @@ class Translation( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
 			self.file_path = path
 			self.mime_type = mime_type
 			file_suffix = Path( self.file_path ).suffix.lower( )
@@ -3797,15 +3932,18 @@ class Translation( Gemini ):
 			ValueError: Raised when ``target_language`` is missing.
 		"""
 		try:
-			throw_if( 'target_language', target_language, str, identifier=True )
+			validate_identifier( 'target_language', target_language )
+			throw_if( 'target_language', target_language )
 			self.target_language = target_language
 			self.source_language = source_language
+			validate_number( 'start_time', start_time, 0 )
+			throw_if( 'start_time', start_time )
+			validate_number( 'end_time', end_time, 0 )
+			throw_if( 'end_time', end_time )
+			if end_time and end_time <= start_time:
+				raise ValueError( 'Audio end time must follow start time.' )
 			self.start_time = start_time
 			self.end_time = end_time
-			throw_if( 'start_time', start_time, (int, float), minimum=0 )
-			throw_if( 'end_time', end_time, (int, float), minimum=0 )
-			if self.end_time and self.end_time <= self.start_time:
-				raise ValueError( 'Audio end time must follow start time.' )
 			prompt_parts: List[ str ] = [ f'Translate all spoken content in this audio into '
 			                                   f'{self.target_language}.',
 				'Return only the translated text unless the supplied instructions require '
@@ -3813,7 +3951,7 @@ class Translation( Gemini ):
 				'Preserve the original meaning, tone, names, numbers, and technical '
 				'terminology.', ]
 			
-			source_language_name = str( self.source_language or '' ).strip( )
+			source_language_name = ( self.source_language or '' ).strip( )
 			if source_language_name and source_language_name.lower( ) != 'auto detect':
 				prompt_parts.append( f'The expected source language is '
 				                          f'{source_language_name}.' )
@@ -3858,10 +3996,11 @@ class Translation( Gemini ):
 			Error: Raised when configuration construction fails.
 		"""
 		try:
+			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
@@ -3902,37 +4041,41 @@ class Translation( Gemini ):
 			ValueError: Raised when required input is missing or the translation is empty.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
-			throw_if( 'target_language', target_language, str, identifier=True )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
+			validate_identifier( 'target_language', target_language )
+			throw_if( 'target_language', target_language )
 			self.file_path = path
 			self.target_language = target_language
-			throw_if( 'model', model, str, identifier=True )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 			self.model = model
 			self.source_language = source_language
 			self.mime_type = mime_type
-			self.temperature = (temperature if temperature is not None else self.temperature)
-			self.top_p = top_p if top_p is not None else self.top_p
+			active_temperature = (temperature if temperature is not None else self.temperature)
+			active_top_p = top_p if top_p is not None else self.top_p
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
-			self.max_tokens = (max_tokens if max_tokens is not None else self.max_tokens)
-			self.start_time = start_time
-			self.end_time = end_time
+			active_max_tokens = (max_tokens if max_tokens is not None else self.max_tokens)
 			self.instructions = (instruct if instruct is not None else self.instructions)
 			self.mime_type = self.normalize_mime_type( path=self.file_path,
 				mime_type=self.mime_type )
 			self.prompt = self.build_prompt( target_language=self.target_language,
-				source_language=self.source_language, start_time=self.start_time,
-				end_time=self.end_time )
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, max_tokens=self.max_tokens )
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+				source_language=self.source_language, start_time=start_time,
+				end_time=end_time )
+			self.generation_config = self.build_generation_config( temperature=active_temperature,
+				top_p=active_top_p, max_tokens=active_max_tokens )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			execute_audio_interaction( self )
-			self.translation = str( self.interaction.output_text or '' ).strip( )
+			self.translation = ( self.interaction.output_text or '' ).strip( )
 			if not self.translation:
 				raise ValueError( 'Gemini returned an empty audio translation.' )
 
@@ -4173,7 +4316,8 @@ class Files( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			self.client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=self.http_options )
@@ -4204,7 +4348,8 @@ class Files( Gemini ):
 		try:
 			import mimetypes
 
-			throw_if( 'filepath', filepath, str, identifier=True )
+			validate_identifier( 'filepath', filepath )
+			throw_if( 'filepath', filepath )
 			self.file_path = filepath
 			self.mime_type = mimetypes.guess_type( self.file_path )[ 0 ]
 
@@ -4251,12 +4396,16 @@ class Files( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			throw_if( 'filepath', filepath, str, identifier=True )
+			validate_identifier( 'filepath', filepath )
+			throw_if( 'filepath', filepath )
+			if name is not None:
+				if name is not None and not isinstance( name, str ):
+					raise TypeError( f'Invalid type for name. Expected {str}.' )
+				throw_if( 'name', name )
 			self.file_path = filepath
 			self.display_name = name
 			self.upload_config = None
 			if self.display_name is not None:
-				throw_if( 'name', self.display_name, str )
 				self.upload_config = types.UploadFileConfig( display_name=self.display_name )
 			self.client = self.create_client( )
 
@@ -4393,7 +4542,11 @@ class Files( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'file_id', file_id, str, pattern=r'files/[A-Za-z0-9_-]+' )
+			if file_id is not None and not isinstance( file_id, str ):
+				raise TypeError( f'Invalid type for file_id. Expected {str}.' )
+			throw_if( 'file_id', file_id )
+			if not re.fullmatch( r'files/[A-Za-z0-9_-]+', file_id ):
+				raise ValueError( 'Invalid resource name for file_id.' )
 			self.file_id = file_id
 			self.client = self.create_client( )
 			self.response = self.client.files.get(
@@ -4423,11 +4576,12 @@ class Files( Gemini ):
 			Dict[str, Any]: Interactions generation configuration.
 		"""
 		try:
+			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
 			self.stops = stops if stops is not None else [ ]
-			self.generation_config = self.sampling_config( )
+			self.generation_config = config
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
@@ -4453,7 +4607,8 @@ class Files( Gemini ):
 			Error: Raised when validation or file encoding fails.
 		"""
 		try:
-			throw_if( 'filepath', filepath, str, identifier=True )
+			validate_identifier( 'filepath', filepath )
+			throw_if( 'filepath', filepath )
 			self.file_path = filepath
 			self.mime_type = self.normalize_mime_type(
 				self.file_path )
@@ -4517,22 +4672,25 @@ class Files( Gemini ):
 			Error: Raised when validation, request construction, or execution fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'filepaths', filepaths, list )
-			throw_if( 'model', model, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			if filepaths is not None and not isinstance( filepaths, list ):
+				raise TypeError( f'Invalid type for filepaths. Expected {list}.' )
+			throw_if( 'filepaths', filepaths )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
 			self.prompt = prompt
 			self.file_paths = filepaths
 			self.model = model
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
-			self.temperature = temperature
-			self.top_p = top_p
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
-			self.max_tokens = max_tokens
-			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 			self.contents = [
 				{ 'type': 'text', 'text': self.prompt },
@@ -4545,10 +4703,10 @@ class Files( Gemini ):
 				raise ValueError( 'Combined document content exceeds the inline budget. Use the Files API.' )
 
 			self.generation_config = self.build_generation_config(
-				temperature=self.temperature,
-				top_p=self.top_p,
-				max_tokens=self.max_tokens,
-				stops=self.stops )
+				temperature=temperature,
+				top_p=top_p,
+				max_tokens=max_tokens,
+				stops=stops )
 			self.client = self.create_client( )
 			self.request = {
 				'model': self.model,
@@ -4567,10 +4725,9 @@ class Files( Gemini ):
 				**self.request )
 			self.response = self.interaction
 			self.content_response = self.interaction
-			self.output_text = str(
-				self.interaction.output_text
-				or '' ).strip( )
-			throw_if( 'output_text', self.output_text )
+			output_text = ( self.interaction.output_text or '' ).strip( )
+			throw_if( 'output_text', output_text )
+			self.output_text = output_text
 			return self.output_text
 		except Exception as e:
 			exception = Error( e )
@@ -4605,8 +4762,11 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'filepath', filepath, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'filepath', filepath )
+			throw_if( 'filepath', filepath )
 			self.file_path = filepath
 			return self.execute_document_interaction(
 				prompt=prompt,
@@ -4652,8 +4812,11 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'filepath', filepath, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'filepath', filepath )
+			throw_if( 'filepath', filepath )
 			self.file_path = filepath
 			return self.execute_document_interaction(
 				prompt=prompt,
@@ -4698,8 +4861,12 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'filepaths', filepaths, list )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			if filepaths is not None and not isinstance( filepaths, list ):
+				raise TypeError( f'Invalid type for filepaths. Expected {list}.' )
+			throw_if( 'filepaths', filepaths )
 			return self.execute_document_interaction(
 				prompt=prompt,
 				filepaths=filepaths,
@@ -4744,34 +4911,35 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'model', model, str, identifier=True )
-			throw_if( 'tool_type', tool_type, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
+			validate_identifier( 'tool_type', tool_type )
+			throw_if( 'tool_type', tool_type )
 			self.prompt = prompt
 			self.model = model
-			self.tool_type = tool_type
-			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
-			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
-			self.temperature = temperature
-			self.top_p = top_p
-			self.frequency_penalty = frequency
-			self.presence_penalty = presence
-			self.max_tokens = max_tokens
-			self.stops = stops if stops is not None else [ ]
-			self.instructions = instruct
-
-			if self.tool_type not in (
+			if tool_type not in (
 					'google_search', 'google_maps' ):
 				raise ValueError(
-					f'Unsupported grounding tool: {self.tool_type}' )
+					f'Unsupported grounding tool: {tool_type}' )
+			self.tool_type = tool_type
+			if frequency is not None:
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
+			if presence is not None:
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
+			self.frequency_penalty = frequency
+			self.presence_penalty = presence
+			self.instructions = instruct
 
 			self.generation_config = self.build_generation_config(
-				temperature=self.temperature,
-				top_p=self.top_p,
-				max_tokens=self.max_tokens,
-				stops=self.stops )
+				temperature=temperature,
+				top_p=top_p,
+				max_tokens=max_tokens,
+				stops=stops )
 			self.client = self.create_client( )
 			self.request = {
 				'model': self.model,
@@ -4791,10 +4959,9 @@ class Files( Gemini ):
 				**self.request )
 			self.response = self.interaction
 			self.content_response = self.interaction
-			self.output_text = str(
-				self.interaction.output_text
-				or '' ).strip( )
-			throw_if( 'output_text', self.output_text )
+			output_text = ( self.interaction.output_text or '' ).strip( )
+			throw_if( 'output_text', output_text )
+			self.output_text = output_text
 			return self.output_text
 		except Exception as e:
 			exception = Error( e )
@@ -4828,7 +4995,9 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -4872,7 +5041,9 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -4908,7 +5079,11 @@ class Files( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'file_id', file_id, str, pattern=r'files/[A-Za-z0-9_-]+' )
+			if file_id is not None and not isinstance( file_id, str ):
+				raise TypeError( f'Invalid type for file_id. Expected {str}.' )
+			throw_if( 'file_id', file_id )
+			if not re.fullmatch( r'files/[A-Za-z0-9_-]+', file_id ):
+				raise ValueError( 'Invalid resource name for file_id.' )
 			self.file_id = file_id
 			self.client = self.create_client( )
 			self.response = self.client.files.delete(
@@ -4990,7 +5165,8 @@ class FileSearch( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			return self.client
 		except Exception as e:
@@ -5026,10 +5202,7 @@ class FileSearch( Gemini ):
 				if not resource_name:
 					continue
 
-				label = (
-					str( self.display_name ).strip( )
-					if self.display_name
-					else str( resource_name ).strip( ))
+				label = ( self.display_name or resource_name ).strip( )
 				if label in self.collections:
 					label = f'{label} ({resource_name})'
 				self.collections[ label ] = resource_name
@@ -5059,7 +5232,8 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or creation fails.
 		"""
 		try:
-			throw_if( 'name', name, str, identifier=True )
+			validate_identifier( 'name', name )
+			throw_if( 'name', name )
 			self.store_name = name
 			self.client = self.create_client( )
 			self.response = self.client.file_search_stores.create(
@@ -5090,7 +5264,11 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
+			if store_id is not None and not isinstance( store_id, str ):
+				raise TypeError( f'Invalid type for store_id. Expected {str}.' )
+			throw_if( 'store_id', store_id )
+			if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store_id ):
+				raise ValueError( 'Invalid resource name for store_id.' )
 			self.store_id = store_id
 			self.client = self.create_client( )
 			self.response = self.client.file_search_stores.get(
@@ -5145,8 +5323,13 @@ class FileSearch( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
-			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
+			if store_id is not None and not isinstance( store_id, str ):
+				raise TypeError( f'Invalid type for store_id. Expected {str}.' )
+			throw_if( 'store_id', store_id )
+			if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store_id ):
+				raise ValueError( 'Invalid resource name for store_id.' )
 			if not Path( path ).is_file( ):
 				raise ValueError( 'Select a local file.' )
 
@@ -5195,9 +5378,15 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
+			if store_id is not None and not isinstance( store_id, str ):
+				raise TypeError( f'Invalid type for store_id. Expected {str}.' )
+			throw_if( 'store_id', store_id )
+			if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store_id ):
+				raise ValueError( 'Invalid resource name for store_id.' )
 			self.store_id = store_id
-			throw_if( 'force', force, bool )
+			if force is not None and not isinstance( force, bool ):
+				raise TypeError( f'Invalid type for force. Expected {bool}.' )
+			throw_if( 'force', force )
 			self.force = force
 			self.client = self.create_client( )
 			self.client.file_search_stores.delete(
@@ -5371,7 +5560,11 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.create_bucket( self.bucket_name )
@@ -5400,7 +5593,11 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.get_bucket( self.bucket_name )
@@ -5429,7 +5626,11 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.bucket( self.bucket_name )
@@ -5482,8 +5683,13 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or object creation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
-			throw_if( 'name', name, str, identifier=True )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
+			validate_identifier( 'name', name )
+			throw_if( 'name', name )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5520,8 +5726,13 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			throw_if( 'path', path, str, identifier=True )
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			validate_identifier( 'path', path )
+			throw_if( 'path', path )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
 			self.file_path = path
 			self.bucket_name = bucket
 			self.object_name = (
@@ -5561,8 +5772,13 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
-			throw_if( 'name', name, str, identifier=True )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
+			validate_identifier( 'name', name )
+			throw_if( 'name', name )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5595,7 +5811,11 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or listing fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.bucket(
@@ -5641,16 +5861,27 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or execution fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
-			throw_if( 'model', model, str, identifier=True )
-			throw_if( 'tool_type', tool_type, str, identifier=True )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
+			validate_identifier( 'model', model )
+			throw_if( 'model', model )
+			validate_identifier( 'tool_type', tool_type )
+			throw_if( 'tool_type', tool_type )
 			self.prompt = prompt
 			self.model = model
+			if tool_type not in (
+					'google_search', 'google_maps' ):
+				raise ValueError(
+					f'Unsupported grounding tool: {tool_type}' )
 			self.tool_type = tool_type
 			if frequency is not None:
-				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+				validate_number( 'frequency', frequency, 0, 0 )
+				throw_if( 'frequency', frequency )
 			if presence is not None:
-				throw_if( 'presence', presence, (int, float), 0, 0 )
+				validate_number( 'presence', presence, 0, 0 )
+				throw_if( 'presence', presence )
+			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.frequency_penalty = frequency
@@ -5659,13 +5890,9 @@ class CloudBuckets( Gemini ):
 			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 
-			if self.tool_type not in (
-					'google_search', 'google_maps' ):
-				raise ValueError(
-					f'Unsupported grounding tool: {self.tool_type}' )
-
-			self.generation_config = self.sampling_config( )
-			throw_if( 'api_key', self.api_key, str, identifier=True )
+			self.generation_config = config
+			validate_identifier( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key )
 			self.genai_client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=types.HttpOptions(
@@ -5688,10 +5915,9 @@ class CloudBuckets( Gemini ):
 				**self.request )
 			self.response = self.interaction
 			self.content_response = self.interaction
-			self.output_text = str(
-				self.interaction.output_text
-				or '' ).strip( )
-			throw_if( 'output_text', self.output_text )
+			output_text = ( self.interaction.output_text or '' ).strip( )
+			throw_if( 'output_text', output_text )
+			self.output_text = output_text
 			return self.output_text
 		except Exception as e:
 			exception = Error( e )
@@ -5725,7 +5951,9 @@ class CloudBuckets( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -5769,7 +5997,9 @@ class CloudBuckets( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt, str )
+			if prompt is not None and not isinstance( prompt, str ):
+				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
+			throw_if( 'prompt', prompt )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -5806,8 +6036,13 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
-			throw_if( 'name', name, str, identifier=True )
+			if bucket is not None and not isinstance( bucket, str ):
+				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
+			throw_if( 'bucket', bucket )
+			if not re.fullmatch( r'[^/]+', bucket ):
+				raise ValueError( 'Invalid resource name for bucket.' )
+			validate_identifier( 'name', name )
+			throw_if( 'name', name )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
