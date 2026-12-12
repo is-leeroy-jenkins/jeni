@@ -34,7 +34,6 @@ Contact:
     Terry Eppler, terryeppler@gmail.com or eppler.terry@epa.gov.
 """
 from __future__ import annotations
-from google.genai.file_search_stores import FileSearchStores
 import base64
 if __package__:
 	from . import config as cfg
@@ -49,7 +48,6 @@ import time
 import math
 from pydantic import BaseModel
 import re
-import requests
 import PIL.Image
 from typing import Any, Callable, Dict, List, Optional, Union, Set, Tuple
 from pathlib import Path
@@ -58,45 +56,53 @@ from google.cloud.storage.blob import Blob
 from google import genai
 from google.cloud import storage
 from google.genai import interactions, types
-from google.genai.pagers import Pager
 from google.genai.types import (Part, GenerateContentConfig, ImageConfig, FunctionCallingConfig,
-	GenerateImagesConfig, GenerateVideosConfig, ThinkingConfig, GeneratedImage, EmbedContentConfig,
-	Content, ContentEmbedding, Candidate, HttpOptions, GenerateImagesResponse, Field,
-	FileSearchStore, FileSearch, GenerateContentResponse, GenerateVideosResponse, Image, File,
-	SpeakerVoiceConfig, VoiceConfig, SpeechConfig, Tool, ToolConfig, GoogleSearch, UrlContext,
-	SafetySetting, HarmCategory, HarmBlockThreshold, EmbedContentResponse)
+	GenerateImagesConfig, ThinkingConfig, EmbedContentConfig, Content, HttpOptions,
+	FileSearchStore, File, EmbedContentResponse)
 
-def throw_if( name: str, value: object ) -> None:
-	"""Validate that a required argument has a usable value.
+def throw_if( name: str, value: object, expected: Optional[ Union[ type, Tuple[ type, ... ] ] ]=None, minimum: Optional[ float ]=None, maximum: Optional[ float ]=None, pattern: Optional[ str ]=None, identifier: bool=False, whitespace: bool=False ) -> None:
+	"""Validate a provider argument.
 
 	Purpose:
-		Provides a shared argument guard for provider calls, file operations, and configuration
-		builders. The helper raises a clear ``ValueError`` when a required value is missing,
-		blank, or an empty collection.
+		Check required values without changing the caller's data.
 
 	Args:
-		name (str): Name of the argument being validated.
-		value (object): Runtime value to validate.
+		name (str): Argument name for error messages.
+		value (object): Supplied argument.
+		expected (Optional[Union[type, Tuple[type, ...]]]): Accepted types, unrestricted by default.
+		minimum (Optional[float]): Inclusive lower bound, if supplied.
+		maximum (Optional[float]): Inclusive upper bound, if supplied.
+		pattern (Optional[str]): Full resource name expression, if supplied.
+		identifier (bool): Reject surrounding whitespace when true. Defaults to False.
+		whitespace (bool): Permit whitespace-only sequences. Defaults to False.
+
+	Returns:
+		None: Validation leaves the original value intact.
 
 	Raises:
-		TypeError: Raised when a mandatory string has a different type.
-		ValueError: Raised for missing values, empty inputs or padded identifiers.
+		TypeError: The argument has an incompatible type.
+		ValueError: The value is missing, malformed or outside its bounds.
 	"""
 	if value is None:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	
-	if isinstance( value, str ) and not value.strip( ):
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	
-	if name in ( 'model', 'prompt', 'path', 'filepath', 'bucket', 'name', 'store_id', 'file_id',
-		'api_key', 'voice', 'target_language', 'tool_type', 'file_uri', 'image_path' ):
-		if not isinstance( value, str ):
-			raise TypeError( f'Argument "{name}" must be a string.' )
-		if name != 'prompt' and value != value.strip( ):
-			raise ValueError( f'Argument "{name}" contains surrounding whitespace.' )
-
-	if isinstance( value, (list, tuple, dict, set, bytes) ) and len( value ) == 0:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
+		raise ValueError( f'{name} is required.' )
+	if expected is not None and not isinstance( value, expected ):
+		raise TypeError( f'Invalid type for {name}. Expected {expected}.' )
+	if isinstance( value, str ):
+		if not value or (not whitespace and not value.strip( )):
+			raise ValueError( f'{name} cannot be empty.' )
+		if identifier and value != value.strip( ):
+			raise ValueError( f'{name} contains surrounding whitespace.' )
+		if pattern and not re.fullmatch( pattern, value ):
+			raise ValueError( f'Invalid resource name for {name}.' )
+	if isinstance( value, (list, tuple, dict, set, bytes) ) and not value:
+		raise ValueError( f'{name} cannot be empty.' )
+	if minimum is not None or maximum is not None:
+		if isinstance( value, bool ) or (isinstance( value, float ) and not math.isfinite( value )):
+			raise ValueError( f'{name} must be a finite number.' )
+		if minimum is not None and value < minimum:
+			raise ValueError( f'{name} must be at least {minimum}.' )
+		if maximum is not None and value > maximum:
+			raise ValueError( f'{name} cannot exceed {maximum}.' )
 
 def encode_image( image_path: str ) -> str:
 	"""Encode a local image file as base64 text.
@@ -112,7 +118,7 @@ def encode_image( image_path: str ) -> str:
 		Base64-encoded image content.
 	"""
 	try:
-		throw_if( 'image_path', image_path )
+		throw_if( 'image_path', image_path, str, identifier=True )
 		with open( image_path, 'rb' ) as image_file:
 			return base64.b64encode( image_file.read( ) ).decode( 'utf-8' )
 	except Exception as e:
@@ -137,24 +143,24 @@ class Gemini( ):
 		gemini_api_key (Optional[str]): Gemini API key loaded from application configuration.
 		model (Optional[str]): Active Gemini model identifier.
 		api_version (Optional[str]): API version selected by a specialized wrapper.
-		temperature (Optional[float]): Sampling temperature.
-		top_p (Optional[float]): Top-p sampling value.
+		temperature (Optional[float]): Sampling temperature from 0 to 2.
+		top_p (Optional[float]): Top-p sampling value from 0 to 1.
 		top_k (Optional[int]): Reserved for compatibility. Set to zero for Interactions.
 		candidate_count (Optional[int]): Requested candidate count.
 		frequency_penalty (Optional[float]): Frequency-penalty value.
 		presence_penalty (Optional[float]): Presence-penalty value.
-		max_tokens (Optional[int]): Maximum output-token count.
+		max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit.
 		instructions (Optional[str]): System instruction text.
 		prompt (Optional[str]): Active user prompt.
 		response_format (Optional[str]): Requested response format.
 		number (Optional[int]): Requested number of generated results.
 		response_modalities (List[str]): Requested response modalities.
-		stops (List[str]): Stop sequences.
+		stops (List[str]): Nonempty literal stop strings, including whitespace.
 		domains (List[str]): Domain restrictions used by supported search workflows.
 		tools (List[str]): Selected provider tools.
 		tool_choice (Optional[str]): Tool-selection behavior.
-		content_response (Optional[GenerateContentResponse]): Latest content response.
-		image_response (Optional[GenerateImagesResponse]): Latest image-generation response.
+		content_response (Optional[interactions.Interaction]): Latest content response.
+		image_response (Optional[interactions.Interaction]): Latest image-generation response.
 		content_config (Optional[GenerateContentConfig]): Content-generation configuration.
 		function_config (Optional[FunctionCallingConfig]): Function-calling configuration.
 		thought_config (Optional[ThinkingConfig]): Thinking configuration.
@@ -184,8 +190,8 @@ class Gemini( ):
 	domains: List[ str ]
 	tools: List[ str ]
 	tool_choice: Optional[ str ]
-	content_response: Optional[ GenerateContentResponse ]
-	image_response: Optional[ GenerateImagesResponse ]
+	content_response: Optional[ interactions.Interaction ]
+	image_response: Optional[ interactions.Interaction ]
 	content_config: Optional[ GenerateContentConfig ]
 	function_config: Optional[ FunctionCallingConfig ]
 	thought_config: Optional[ ThinkingConfig ]
@@ -234,6 +240,45 @@ class Gemini( ):
 		self.image_config = None
 		self.tool_config = None
 
+	def sampling_config( self ) -> Dict[ str, Any ]:
+		"""Build shared sampling settings.
+
+		Purpose:
+			Validate the stored sampling controls and retain literal stop sequences.
+
+		Returns:
+			Dict[str, Any]: Supported settings with a zero token limit omitted.
+
+		Raises:
+			Error: A sampling control is invalid.
+		"""
+		try:
+			config = { }
+			if self.temperature is not None:
+				throw_if( 'temperature', self.temperature, (int, float), 0, 2 )
+				config[ 'temperature' ] = self.temperature
+			if self.top_p is not None:
+				throw_if( 'top_p', self.top_p, (int, float), 0, 1 )
+				config[ 'top_p' ] = self.top_p
+			if self.max_tokens is not None:
+				throw_if( 'max_tokens', self.max_tokens, int, minimum=0 )
+				if self.max_tokens:
+					config[ 'max_output_tokens' ] = self.max_tokens
+			if not isinstance( self.stops, list ):
+				raise TypeError( 'Expected a list for stops.' )
+			if self.stops:
+				for sequence in self.stops:
+					throw_if( 'stop sequence', sequence, str, whitespace=True )
+				config[ 'stop_sequences' ] = self.stops.copy( )
+			return config
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = type( self ).__name__
+			exception.method = 'sampling_config( self ) -> Dict[ str, Any ]'
+			Logger( ).write( exception )
+			raise exception
+
 class Chat( Gemini ):
 	"""Gemini text-generation wrapper.
 
@@ -261,7 +306,7 @@ class Chat( Gemini ):
 		max_urls (int): Maximum URL values included in the prompt.
 		response_schema (Optional[Dict[str, Any]]): Parsed structured-output schema.
 		safety_profile (str): Safety-profile value retained for UI compatibility.
-		safety_settings (Optional[List[SafetySetting]]): Optional Gemini safety settings.
+		safety_settings (Optional[List[Dict[str, str]]]): Optional Gemini safety settings.
 		file_search_store_names (List[str]): File Search Store resource names.
 		interaction (Optional[Any]): Most recent Gemini Interaction.
 		interaction_id (Optional[str]): Identifier of the most recent Interaction.
@@ -274,6 +319,12 @@ class Chat( Gemini ):
 		tool_objects (List[Dict[str, Any]]): Interactions server-side tool definitions.
 		stream (bool): Whether streaming is enabled.
 		stream_handler (Optional[Callable[[str], None]]): Text-delta callback.
+		grounding_metadata (Optional[Any]): Grounding metadata retained for compatibility.
+		media_resolution (Optional[str]): Selected media resolution.
+		reasoning (Optional[str]): Requested thinking level.
+		request (Dict[str, Any]): Prepared Interactions request.
+		source_keys (Set[Tuple[str, str, str]]): Keys for deduplicating grounding sources.
+		source_values (List[Dict[str, Any]]): Grounding records in response order.
 	"""
 	
 	use_vertex: bool
@@ -292,7 +343,7 @@ class Chat( Gemini ):
 	max_urls: int
 	response_schema: Optional[ Dict[ str, Any ] ]
 	safety_profile: str
-	safety_settings: Optional[ List[ SafetySetting ] ]
+	safety_settings: Optional[ List[ Dict[ str, str ] ] ]
 	file_search_store_names: List[ str ]
 	interaction: Optional[ Any ]
 	interaction_id: Optional[ str ]
@@ -305,6 +356,12 @@ class Chat( Gemini ):
 	tool_objects: List[ Dict[ str, Any ] ]
 	stream: bool
 	stream_handler: Optional[ Callable[ [ str ], None ] ]
+	grounding_metadata: Optional[ Any ]
+	media_resolution: Optional[ str ]
+	reasoning: Optional[ str ]
+	request: Dict[ str, Any ]
+	source_keys: Set[ Tuple[ str, str, str ] ]
+	source_values: List[ Dict[ str, Any ] ]
 	
 	def __init__( self, model: str='gemini-3.5-flash-lite' ) -> None:
 		"""Initialize the Chat wrapper.
@@ -370,6 +427,10 @@ class Chat( Gemini ):
 		self.grounding_sources = [ ]
 		self.stream = False
 		self.stream_handler = None
+		self.reasoning = None
+		self.request = { }
+		self.source_keys = set( )
+		self.source_values = [ ]
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -488,14 +549,14 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
-			self.model = model
-			self.options = [ 'google_search', 'url_context', 'file_search', 'code_execution', ]
+			throw_if( 'model', model, str, identifier=True )
+
+			options = [ 'google_search', 'url_context', 'file_search', 'code_execution', ]
 			
-			if self.supports_google_maps( self.model ):
-				self.options.append( 'google_maps' )
+			if self.supports_google_maps( model ):
+				options.append( 'google_maps' )
 			
-			return self.options
+			return options
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -521,11 +582,10 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
-			self.model = model
-			self.model_name = self.model
-			self.maps_models = self.model_options + [ 'gemini-3.5-flash' ]
-			return self.model_name in self.maps_models
+			throw_if( 'model', model, str, identifier=True )
+
+			maps_models = self.model_options + [ 'gemini-3.5-flash' ]
+			return model in maps_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -542,7 +602,7 @@ class Chat( Gemini ):
 			ordinary Python values used by history and citation processing.
 
 		Args:
-			value (Any): SDK or Python value to normalize.
+			value (Any): SDK or Python value to normalize. Defaults to ``None``.
 
 		Returns:
 			Any: Equivalent standard Python value.
@@ -551,21 +611,21 @@ class Chat( Gemini ):
 			Error: Raised when value normalization fails.
 		"""
 		try:
-			self.value = value
+
 			
-			if self.value is None or isinstance( self.value, (str, int, float, bool) ):
-				return self.value
+			if value is None or isinstance( value, (str, int, float, bool) ):
+				return value
 			
-			if isinstance( self.value, dict ):
-				return { key: self.normalize_value( item ) for key, item in self.value.items( ) }
+			if isinstance( value, dict ):
+				return { key: self.normalize_value( item ) for key, item in value.items( ) }
 			
-			if isinstance( self.value, (list, tuple, set) ):
-				return [ self.normalize_value( item ) for item in self.value ]
+			if isinstance( value, (list, tuple, set) ):
+				return [ self.normalize_value( item ) for item in value ]
 			
-			if isinstance( self.value, BaseModel ):
-				return self.normalize_value( self.value.model_dump( mode='json', exclude_none=True ) )
+			if isinstance( value, BaseModel ):
+				return self.normalize_value( value.model_dump( mode='json', exclude_none=True ) )
 			
-			return str( self.value )
+			return str( value )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -582,7 +642,7 @@ class Chat( Gemini ):
 			into ``user_input`` and ``model_output`` steps for stateless conversation history.
 
 		Args:
-			context (Optional[List[Dict[str, Any]]]): Existing conversation history.
+			context (Optional[List[Dict[str, Any]]]): Existing conversation history. Defaults to ``None``.
 
 		Returns:
 			List[Dict[str, Any]]: Interactions-compatible history steps.
@@ -594,50 +654,34 @@ class Chat( Gemini ):
 			if context is not None and not isinstance( context, list ):
 				raise TypeError( 'Expected a list for context.' )
 			self.context = context if context is not None else [ ]
-			self.history_steps: List[ Dict[ str, Any ] ] = [ ]
+			history_steps: List[ Dict[ str, Any ] ] = [ ]
 			
 			for message in self.context:
-				if not isinstance( message, dict ):
+				throw_if( 'message', message, dict )
+				if 'type' in message:
+					throw_if( 'type', message[ 'type' ], str, identifier=True )
+					history_steps.append( self.normalize_value( message ) )
 					continue
-				
-				self.context_type = str( message.get( 'type', '' ) or '' ).strip( )
-				if self.context_type:
-					self.context_step = self.normalize_value( message )
-					if isinstance( self.context_step, dict ) and self.context_step:
-						self.history_steps.append( self.context_step )
-					
-					continue
-				
-				self.message_role = str( message.get( 'role', '' ) or '' ).strip( ).lower( )
-				self.message_content = message.get( 'content', '' )
-				
-				if isinstance( self.message_content, list ):
-					self.message_text = '\n'.join(
-						str( item ).strip( ) for item in self.message_content if
-						item is not None and str( item ).strip( ) )
-				else:
-					self.message_text = str( self.message_content or '' ).strip( )
-				
-				if not self.message_text:
-					continue
-				
-				if self.message_role in ('assistant', 'model'):
-					self.step_type = 'model_output'
-				else:
-					self.step_type = 'user_input'
-				
-				self.history_steps.append( { 'type': self.step_type,
-					'content': [ { 'type': 'text', 'text': self.message_text, }, ], } )
-			
-			self.context = self.history_steps
+
+				role = message.get( 'role' )
+				if role not in ('user', 'assistant', 'model'):
+					raise ValueError( 'Invalid conversation role.' )
+				content = message.get( 'content' )
+				throw_if( 'content', content, (str, list) )
+				if isinstance( content, list ):
+					for item in content:
+						throw_if( 'message text', item, str )
+					content = '\n'.join( content )
+				step_type = 'user_input' if role == 'user' else 'model_output'
+				history_steps.append( { 'type': step_type, 'content': [ { 'type': 'text', 'text': content } ] } )
+
+			self.context = history_steps
 			return self.context
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = (
-				'normalize_context( self, context: Optional[ List[ Dict[ str, Any ] ] ] ) '
-				'-> List[ Dict[ str, Any ] ]')
+			exception.method = 'normalize_context( self, context: Optional[ List[ Dict[ str, Any ] ] ]=None ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -649,8 +693,8 @@ class Chat( Gemini ):
 			configured maximum before URL values are supplied to the active request.
 
 		Args:
-			urls (Optional[List[str]]): Candidate URL values.
-			max_urls (int): Maximum URLs to retain; zero retains all values.
+			urls (Optional[List[str]]): Candidate URL values. Defaults to ``None``.
+			max_urls (int): Maximum URLs to retain; zero retains all values. Defaults to ``0``.
 
 		Returns:
 			List[str]: Normalized URL values.
@@ -663,24 +707,23 @@ class Chat( Gemini ):
 				raise TypeError( 'Expected a list for urls.' )
 			self.urls = urls if urls is not None else [ ]
 			self.max_urls = max_urls
-			if type( self.max_urls ) is not int or self.max_urls < 0:
-				raise ValueError( 'Maximum URL count must be a nonnegative integer.' )
-			self.normalized_urls: List[ str ] = [ ]
+			throw_if( 'max_urls', self.max_urls, int, minimum=0 )
+			normalized_urls: List[ str ] = [ ]
 			for url in self.urls:
-				throw_if( 'url', url )
-				if not isinstance( url, str ) or any( char.isspace( ) for char in url ):
+				throw_if( 'url', url, str, identifier=True )
+				if any( char.isspace( ) for char in url ):
 					raise ValueError( 'Expected a URL without spaces.' )
 				parsed = urlsplit( url )
 				if parsed.scheme not in ( 'http', 'https' ) or not parsed.hostname:
 					raise ValueError( 'Expected an HTTP or HTTPS URL.' )
-				self.url = url
-				if self.url not in self.normalized_urls:
-					self.normalized_urls.append( self.url )
+
+				if url not in normalized_urls:
+					normalized_urls.append( url )
 			
 			if self.max_urls > 0:
-				self.normalized_urls = self.normalized_urls[ :self.max_urls ]
+				normalized_urls = normalized_urls[ :self.max_urls ]
 			
-			self.urls = self.normalized_urls
+			self.urls = normalized_urls
 			return self.urls
 		except Exception as e:
 			exception = Error( e )
@@ -690,9 +733,7 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_input( self, prompt: str, content: str='',
-		context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None,
-		max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
+	def build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
 		"""Build the complete Interactions input timeline.
 
 		Purpose:
@@ -701,10 +742,10 @@ class Chat( Gemini ):
 
 		Args:
 			prompt (str): Current user prompt.
-			content (str): Optional content prepended to the prompt.
-			context (Optional[List[Dict[str, Any]]]): Existing conversation history.
-			urls (Optional[List[str]]): URL-context values.
-			max_urls (int): Maximum number of URLs.
+			content (str): Optional content prepended to the prompt. Defaults to ``''``.
+			context (Optional[List[Dict[str, Any]]]): Existing conversation history. Defaults to ``None``.
+			urls (Optional[List[str]]): URL-context values. Defaults to ``None``.
+			max_urls (int): Maximum number of URLs. Defaults to ``0``.
 
 		Returns:
 			List[Dict[str, Any]]: Complete Interactions input timeline.
@@ -714,31 +755,28 @@ class Chat( Gemini ):
 			ValueError: Raised when ``prompt`` is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			self.prompt = prompt
 			self.content_block = content
-			if context is not None and not isinstance( context, list ):
-				raise TypeError( 'Expected a list for context.' )
 			self.context = context if context is not None else [ ]
-			if urls is not None and not isinstance( urls, list ):
-				raise TypeError( 'Expected a list for urls.' )
 			self.urls = urls if urls is not None else [ ]
 			self.max_urls = max_urls
 			self.input_steps = self.normalize_context( self.context )
 			self.urls = self.build_urls( self.urls, self.max_urls )
-			self.current_parts: List[ str ] = [ ]			
-			if self.content_block and self.content_block.strip( ):
-				self.current_parts.append( self.content_block.strip( ) )
+			current_parts: List[ str ] = [ ]
+			if self.content_block:
+				throw_if( 'content', self.content_block, str )
+				current_parts.append( self.content_block )
 			
 			if self.urls:
-				self.current_parts.append(
+				current_parts.append(
 					'Reference URLs:\n' + '\n'.join( f'- {url}' for url in self.urls ) )
 			
-			self.current_parts.append( self.prompt.strip( ) )
-			self.current_text = '\n\n'.join( part for part in self.current_parts if part ).strip( )
+			current_parts.append( self.prompt )
+			current_text = '\n\n'.join( current_parts )
 			
 			self.input_steps.append( { 'type': 'user_input',
-				'content': [ { 'type': 'text', 'text': self.current_text, }, ], } )
+				'content': [ { 'type': 'text', 'text': current_text, }, ], } )
 			
 			self.contents = self.input_steps
 			return self.input_steps
@@ -750,24 +788,21 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int
-	= 0,
-		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='',
-		tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions generation configuration.
 
 		Purpose:
 			Converts supported Jeni inference controls into the Interactions generation
-			configuration without submitting blank or zero-valued optional controls.
+			configuration while preserving explicit zero sampling values.
 
 		Args:
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			top_k (int): Reserved for compatibility. Set to zero for Interactions.
-			max_tokens (int): Maximum output-token count.
-			stops (Optional[List[str]]): Stop sequences.
-			reasoning (str): Thinking-level value.
-			tool_choice (Optional[str]): Tool-selection behavior.
+			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.0``.
+			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.0``.
+			top_k (int): Reserved for compatibility. Set to zero for Interactions. Defaults to ``0``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
+			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
+			reasoning (str): Thinking-level value. Defaults to ``''``.
+			tool_choice (Optional[str]): Tool-selection behavior. Defaults to ``None``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -780,60 +815,35 @@ class Chat( Gemini ):
 			self.top_p = top_p
 			self.top_k = top_k
 			self.max_tokens = max_tokens
-			if stops is not None and not isinstance( stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
+
 			self.stops = stops if stops is not None else [ ]
 			self.reasoning = reasoning
 			self.tool_choice = tool_choice
-			self.generation_config = { }
+			throw_if( 'top_k', self.top_k, int, 0, 0 )
+			self.generation_config = self.sampling_config( )
+
+			thinking_level = self.reasoning.lower( ) if self.reasoning else ''
 			
-			if self.temperature > 0.0:
-				self.generation_config[ 'temperature' ] = self.temperature
+			if thinking_level not in ('', 'thinking_level_unspecified', 'unspecified',):
+				self.generation_config[ 'thinking_level' ] = thinking_level
 			
-			if self.top_p > 0.0:
-				self.generation_config[ 'top_p' ] = self.top_p
+			tool_choice_value = self.tool_choice or ''
 			
-			if type( self.max_tokens ) is not int or self.max_tokens < 0:
-				raise ValueError( 'max_tokens must be a nonnegative integer.' )
-			if not 0 <= self.temperature <= 2 or not 0 <= self.top_p <= 1:
-				raise ValueError( 'Expected temperature in [0, 2] and top_p in [0, 1].' )
-			if self.top_k:
-				raise ValueError( 'Interactions does not support top_k.' )
-			
-			if self.max_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = self.max_tokens
-			
-			self.stop_sequences = [ str( value ).strip( ) for value in self.stops if
-				value is not None and str( value ).strip( ) ]
-			
-			if self.stop_sequences:
-				self.generation_config[ 'stop_sequences' ] = self.stop_sequences
-			
-			self.thinking_level = str( self.reasoning or '' ).strip( ).lower( )
-			
-			if self.thinking_level not in ('', 'thinking_level_unspecified', 'unspecified',):
-				self.generation_config[ 'thinking_level' ] = self.thinking_level
-			
-			self.tool_choice_value = self.tool_choice or ''
-			
-			if self.tool_choice_value:
-				if self.tool_choice_value not in self.choice_options:
+			if tool_choice_value:
+				if tool_choice_value not in self.choice_options:
 					raise ValueError( 'Unsupported tool choice.' )
-				self.generation_config[ 'tool_choice' ] = self.tool_choice_value
+				self.generation_config[ 'tool_choice' ] = tool_choice_value
 			
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('build_generation_config( self, temperature: float, top_p: float, '
-			                    'top_k: int, max_tokens: int, stops: Optional[ List[ str ] ], '
-			                    'reasoning: str, tool_choice: Optional[ str ] ) '
-			                    '-> Dict[ str, Any ]')
+			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def parse_response_schema( self, response_schema: Any = None ) -> Optional[ Dict[ str, Any ] ]:
+	def parse_response_schema( self, response_schema: Any=None ) -> Optional[ Dict[ str, Any ] ]:
 		"""Parse an optional structured-output schema.
 
 		Purpose:
@@ -841,7 +851,7 @@ class Chat( Gemini ):
 			required by the Interactions API.
 
 		Args:
-			response_schema (Any): Optional JSON Schema dictionary or JSON string.
+			response_schema (Any): Optional JSON Schema dictionary or JSON string. Defaults to ``None``.
 
 		Returns:
 			Optional[Dict[str, Any]]: Parsed JSON Schema, or None when absent.
@@ -860,28 +870,26 @@ class Chat( Gemini ):
 			
 			if not isinstance( self.response_schema, str ):
 				raise TypeError( 'Expected a JSON string or schema dictionary.' )
-			self.schema_text = self.response_schema.strip( )
-			if not self.schema_text:
+			schema_text = self.response_schema.strip( )
+			if not schema_text:
 				self.response_schema = None
 				return None
 			
-			self.schema_value = json.loads( self.schema_text )
-			if not isinstance( self.schema_value, dict ):
+			schema_value = json.loads( schema_text )
+			if not isinstance( schema_value, dict ):
 				raise ValueError( 'The response schema must contain a JSON object.' )
 			
-			self.response_schema = self.schema_value
+			self.response_schema = schema_value
 			return self.response_schema
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('parse_response_schema( self, response_schema: Any ) '
-			                    '-> Optional[ Dict[ str, Any ] ]')
+			exception.method = 'parse_response_schema( self, response_schema: Any=None ) -> Optional[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_format: str='', response_schema: Any = None,
-		modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
+	def build_response_format( self, response_format: str='', response_schema: Any=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
 		"""Build the Interactions response format.
 
 		Purpose:
@@ -889,9 +897,9 @@ class Chat( Gemini ):
 			the polymorphic response-format structure used by the current Interactions API.
 
 		Args:
-			response_format (str): Requested text MIME type.
-			response_schema (Any): Optional JSON Schema mapping or JSON string.
-			modalities (Optional[List[str]]): Requested response modalities.
+			response_format (str): Requested text MIME type. Defaults to ``''``.
+			response_schema (Any): Optional JSON Schema mapping or JSON string. Defaults to ``None``.
+			modalities (Optional[List[str]]): Requested response modalities. Defaults to ``None``.
 
 		Returns:
 			Optional[Any]: Interactions response-format value.
@@ -906,11 +914,13 @@ class Chat( Gemini ):
 				raise TypeError( 'Expected a list for modalities.' )
 			self.response_modalities = modalities if modalities is not None else [ ]
 			self.response_schema = self.parse_response_schema( self.response_schema )
-			self.response_mime_type = str( self.response_format or '' ).strip( )
-			self.normalized_modalities = [ str( value ).strip( ).lower( ) for value in
-				self.response_modalities if value is not None and str( value ).strip( ) ]
+			response_mime_type = self.response_format
+			normalized_modalities = [ ]
+			for modality in self.response_modalities:
+				throw_if( 'modality', modality, str, identifier=True )
+				normalized_modalities.append( modality.lower( ) )
 			
-			if self.normalized_modalities and 'text' not in self.normalized_modalities:
+			if normalized_modalities and 'text' not in normalized_modalities:
 				self.interaction_response_format = None
 				return None
 			
@@ -920,11 +930,11 @@ class Chat( Gemini ):
 						'schema': self.response_schema, }, ]
 				return self.interaction_response_format
 			
-			if self.response_mime_type not in ( '', 'text/plain', 'application/json' ):
+			if response_mime_type not in ( '', 'text/plain', 'application/json' ):
 				raise ValueError( 'Use application/json with an enum schema for constrained text.' )
-			if self.response_mime_type == 'application/json':
+			if response_mime_type == 'application/json':
 				self.interaction_response_format = [
-					{ 'type': 'text', 'mime_type': self.response_mime_type, }, ]
+					{ 'type': 'text', 'mime_type': response_mime_type, }, ]
 				return self.interaction_response_format
 			
 			self.interaction_response_format = None
@@ -933,14 +943,11 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('build_response_format( self, response_format: str, '
-			                    'response_schema: Any, modalities: Optional[ List[ str ] ] ) '
-			                    '-> Optional[ Any ]')
+			exception.method = 'build_response_format( self, **args ) -> Optional[ Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None,
-		file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions server-side tools.
 
 		Purpose:
@@ -949,9 +956,9 @@ class Chat( Gemini ):
 			File Search Store resource names are supplied.
 
 		Args:
-			tools (Optional[List[str]]): Selected tool identifiers.
-			urls (Optional[List[str]]): Normalized URL-context values.
-			file_search_store_names (Optional[List[str]]): File Search Store names.
+			tools (Optional[List[str]]): Selected tool identifiers. Defaults to ``None``.
+			urls (Optional[List[str]]): Normalized URL-context values. Defaults to ``None``.
+			file_search_store_names (Optional[List[str]]): File Search Store names. Defaults to ``None``.
 
 		Returns:
 			List[Dict[str, Any]]: Interactions server-side tool declarations.
@@ -969,28 +976,27 @@ class Chat( Gemini ):
 			if file_search_store_names is not None and not isinstance( file_search_store_names, list ):
 				raise TypeError( 'Expected a list for file_search_store_names.' )
 			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
-			self.selected_tools = self.tools
+			selected_tools = self.tools
 			supported = self.get_supported_tools( self.model )
-			if any( tool not in supported for tool in self.selected_tools ):
+			if any( tool not in supported for tool in selected_tools ):
 				raise ValueError( 'Unsupported tool for the selected model.' )
 			for store in self.file_search_store_names:
-				if not isinstance( store, str ) or not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store ):
-					raise ValueError( 'Expected a File Search Store resource name.' )
+				throw_if( 'store_id', store, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
 			self.tool_objects = [ ]
 			
-			if 'google_search' in self.selected_tools:
+			if 'google_search' in selected_tools:
 				self.tool_objects.append( { 'type': 'google_search', } )
 			
-			if ('google_maps' in self.selected_tools and self.supports_google_maps( self.model )):
+			if ('google_maps' in selected_tools and self.supports_google_maps( self.model )):
 				self.tool_objects.append( { 'type': 'google_maps', } )
 			
-			if 'url_context' in self.selected_tools or self.urls:
+			if 'url_context' in selected_tools or self.urls:
 				self.tool_objects.append( { 'type': 'url_context', } )
 			
-			if 'code_execution' in self.selected_tools:
+			if 'code_execution' in selected_tools:
 				self.tool_objects.append( { 'type': 'code_execution', } )
 			
-			if 'file_search' in self.selected_tools and not self.file_search_store_names:
+			if 'file_search' in selected_tools and not self.file_search_store_names:
 				raise ValueError( 'Select a File Search Store before querying.' )
 			if self.file_search_store_names:
 				self.tool_objects.append( { 'type': 'file_search',
@@ -1001,10 +1007,7 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('build_tools( self, tools: Optional[ List[ str ] ], '
-			                    'urls: Optional[ List[ str ] ], '
-			                    'file_search_store_names: Optional[ List[ str ] ] ) '
-			                    '-> List[ Dict[ str, Any ] ]')
+			exception.method = 'build_tools( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1027,45 +1030,44 @@ class Chat( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'source', source )
-			throw_if( 'default_type', default_type )
-			self.source = source
-			self.default_type = default_type
-			self.source_type = self.source.get( 'type' ) or self.default_type
-			self.source_title = str(
-				self.source.get( 'title' ) or self.source.get( 'display_name' ) or self.source.get(
-					'file_name' ) or self.source.get( 'name' ) or '' ).strip( )
-			self.source_url = str(
-				self.source.get( 'uri' ) or self.source.get( 'url' ) or self.source.get(
-					'source_url' ) or self.source.get( 'document_uri' ) or '' ).strip( )
-			self.source_text = str(
-				self.source.get( 'text' ) or self.source.get( 'snippet' ) or self.source.get(
-					'quote' ) or self.source.get( 'source' ) or self.source.get( 'search_suggestions' ) or '' ).strip( )
-			self.source_file_id = str(
-				self.source.get( 'file_id' ) or self.source.get( 'file_name' ) or self.source.get(
+			throw_if( 'source', source, dict )
+			throw_if( 'default_type', default_type, str, identifier=True )
+
+
+			source_type = source.get( 'type' ) or default_type
+			source_title = str(
+				source.get( 'title' ) or source.get( 'display_name' ) or source.get(
+					'file_name' ) or source.get( 'name' ) or '' ).strip( )
+			source_url = str(
+				source.get( 'uri' ) or source.get( 'url' ) or source.get(
+					'source_url' ) or source.get( 'document_uri' ) or '' ).strip( )
+			source_text = str(
+				source.get( 'text' ) or source.get( 'snippet' ) or source.get(
+					'quote' ) or source.get( 'source' ) or source.get( 'search_suggestions' ) or '' ).strip( )
+			source_file_id = str(
+				source.get( 'file_id' ) or source.get( 'file_name' ) or source.get(
 					'document_name' ) or '' ).strip( )
 			
-			if not any( [ self.source_title, self.source_url, self.source_text,
-				self.source_file_id, ] ):
+			if not any( [ source_title, source_url, source_text,
+				source_file_id, ] ):
 				return
 			
-			self.source_key = (self.source_type, self.source_url or self.source_file_id or self.source_title,
-				self.source_text,)
+			source_key = (source_type, source_url or source_file_id or source_title,
+				source_text,)
 			
-			if self.source_key in self.source_keys:
+			if source_key in self.source_keys:
 				return
 			
-			self.source_keys.add( self.source_key )
+			self.source_keys.add( source_key )
 			self.source_values.append(
-				{ 'type': self.source_type, 'title': self.source_title or None,
-					'snippet': self.source_text or None, 'url': self.source_url or None,
-					'files_id': self.source_file_id or None, 'metadata': self.source, } )
+				{ 'type': source_type, 'title': source_title or None,
+					'snippet': source_text or None, 'url': source_url or None,
+					'files_id': source_file_id or None, 'metadata': source, } )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('append_source( self, source: Dict[ str, Any ], '
-			                    'default_type: str ) -> None')
+			exception.method = 'append_source( self, **args ) -> None'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1088,44 +1090,43 @@ class Chat( Gemini ):
 		"""
 		try:
 			throw_if( 'interaction', interaction )
-			self.source_interaction = interaction
-			self.source_values: List[ Dict[ str, Any ] ] = [ ]
-			self.source_keys: Set[ Tuple[ str, str, str ] ] = set( )
-			self.source_steps = self.normalize_value( self.source_interaction.steps or [ ] )
-			for step in self.source_steps:
-				self.source_step_type = step[ 'type' ]
-				if self.source_step_type == 'model_output':
+			source_interaction = interaction
+			self.source_values = [ ]
+			self.source_keys = set( )
+			source_steps = self.normalize_value( source_interaction.steps or [ ] )
+			for step in source_steps:
+				source_step_type = step[ 'type' ]
+				if source_step_type == 'model_output':
 					for block in step.get( 'content' ) or [ ]:
-						self.annotations = block.get( 'annotations' ) or [ ]
+						annotations = block.get( 'annotations' ) or [ ]
 						
-						for annotation in self.annotations:
-							self.annotation_value = annotation
+						for annotation in annotations:
+							annotation_value = annotation
 							
-							if not isinstance( self.annotation_value, dict ):
+							if not isinstance( annotation_value, dict ):
 								continue
 							
-							self.append_source( self.annotation_value, str(
-								self.annotation_value.get( 'type', 'citation' ) or 'citation' ) )
+							self.append_source( annotation_value, str(
+								annotation_value.get( 'type', 'citation' ) or 'citation' ) )
 				
-				elif self.source_step_type in ('google_search_result', 'file_search_result',
+				elif source_step_type in ('google_search_result', 'file_search_result',
 					'url_context_result', 'google_maps_result', 'code_execution_result',):
-					self.result_value = step.get( 'result' )
+					result_value = step.get( 'result' )
 					
-					if isinstance( self.result_value, list ):
-						for result in self.result_value:
+					if isinstance( result_value, list ):
+						for result in result_value:
 							if isinstance( result, dict ) and result:
-								self.append_source( result, self.source_step_type )
+								self.append_source( result, source_step_type )
 					
-					elif isinstance( self.result_value, dict ) and self.result_value:
-						self.append_source( self.result_value, self.source_step_type )
+					elif isinstance( result_value, dict ) and result_value:
+						self.append_source( result_value, source_step_type )
 			
 			return self.source_values
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('extract_grounding_sources( self, interaction: Any ) '
-			                    '-> List[ Dict[ str, Any ] ]')
+			exception.method = 'extract_grounding_sources( self, interaction: Any ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1188,25 +1189,24 @@ class Chat( Gemini ):
 			Error: Raised when output steps cannot be normalized.
 		"""
 		try:
-			self.structured_history: List[ Dict[ str, Any ] ] = [ ]
+			structured_history: List[ Dict[ str, Any ] ] = [ ]
 			
 			for step in self.input_steps:
-				self.input_step = self.normalize_value( step )
-				if isinstance( self.input_step, dict ) and self.input_step:
-					self.structured_history.append( self.input_step )
+				input_step = self.normalize_value( step )
+				if isinstance( input_step, dict ) and input_step:
+					structured_history.append( input_step )
 			
 			for step in self.steps:
-				self.output_step = self.normalize_value( step )
-				if isinstance( self.output_step, dict ) and self.output_step:
-					self.structured_history.append( self.output_step )
+				output_step = self.normalize_value( step )
+				if isinstance( output_step, dict ) and output_step:
+					structured_history.append( output_step )
 			
-			return self.structured_history
+			return structured_history
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('get_structured_history( self ) '
-			                    '-> List[ Dict[ str, Any ] ]')
+			exception.method = 'get_structured_history( self ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1224,17 +1224,19 @@ class Chat( Gemini ):
 			Error: Raised when streaming execution or event handling fails.
 		"""
 		try:
+			throw_if( 'request', self.request, dict )
+			throw_if( 'client', self.client )
 			self.request[ 'stream' ] = True
 			steps = { }
-			self.stream_response = self.client.interactions.create( **self.request )
-			self.text_chunks: List[ str ] = [ ]
-			self.completed_interaction = None
+			stream_response = self.client.interactions.create( **self.request )
+			text_chunks: List[ str ] = [ ]
+			completed_interaction = None
 			
-			for event in self.stream_response:
-				self.event_type = event.event_type
-				if self.event_type == 'step.start':
+			for event in stream_response:
+				event_type = event.event_type
+				if event_type == 'step.start':
 					steps[ event.index ] = self.normalize_value( event.step )
-				elif self.event_type == 'step.delta':
+				elif event_type == 'step.delta':
 					step = steps[ event.index ]
 					delta = self.normalize_value( event.delta )
 					kind = delta.pop( 'type' )
@@ -1243,7 +1245,7 @@ class Chat( Gemini ):
 						if not content or content[ -1 ][ 'type' ] != 'text':
 							content.append( { 'type': 'text', 'text': '' } )
 						content[ -1 ][ 'text' ] += delta[ 'text' ]
-						self.text_chunks.append( delta[ 'text' ] )
+						text_chunks.append( delta[ 'text' ] )
 						if callable( self.stream_handler ):
 							self.stream_handler( delta[ 'text' ] )
 					elif kind == 'text_annotation_delta':
@@ -1260,21 +1262,21 @@ class Chat( Gemini ):
 								step[ key ] = value
 					else:
 						raise ValueError( f'Unsupported text stream delta: {kind}' )
-				elif self.event_type == 'interaction.completed':
-					self.completed_interaction = event.interaction
-				elif self.event_type == 'error':
+				elif event_type == 'interaction.completed':
+					completed_interaction = event.interaction
+				elif event_type == 'error':
 					raise RuntimeError( event.error.message if event.error else 'Gemini stream failed.' )
 
-			if self.completed_interaction is None or self.completed_interaction.status != 'completed':
+			if completed_interaction is None or completed_interaction.status != 'completed':
 				raise RuntimeError( 'Gemini stream ended before completion.' )
-			self.steps = self.completed_interaction.steps or [ steps[ index ] for index in sorted( steps ) ]
-			completed = self.normalize_value( self.completed_interaction )
+			self.steps = completed_interaction.steps or [ steps[ index ] for index in sorted( steps ) ]
+			completed = self.normalize_value( completed_interaction )
 			completed[ 'steps' ] = self.normalize_value( self.steps )
 			self.interaction = interactions.Interaction.model_validate( completed )
 			self.response = self.interaction
 			self.content_response = self.interaction
 			self.interaction_id = self.interaction.id
-			self.output_text = (self.interaction.output_text or ''.join( self.text_chunks )).strip( )
+			self.output_text = (self.interaction.output_text or ''.join( text_chunks )).strip( )
 			if not self.output_text:
 				self.output_text = ''.join( part[ 'text' ] for step in self.normalize_value( self.steps )
 					if step[ 'type' ] == 'model_output' for part in step[ 'content' ] if part[ 'type' ] == 'text' ).strip( )
@@ -1292,16 +1294,7 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0,
-		top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0,
-		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='',
-		response_format: str='', tools: Optional[ List[ str ] ]=None,
-		tool_choice: Optional[ str ]=None, reasoning: str='',
-		modalities: Optional[ List[ str ] ]=None, media_resolution: str='',
-		context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='',
-		urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any = '',
-		safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None,
-		stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
+	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
 		"""Generate text through the Gemini Interactions API.
 
 		Purpose:
@@ -1313,29 +1306,29 @@ class Chat( Gemini ):
 			prompt (str): Current user prompt.
 			model (str): Gemini model identifier.
 			number (int): One candidate by default. Zero selects the same model default.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			top_k (int): Reserved for compatibility. Set to zero for Interactions.
-			frequency (float): Reserved for compatibility. Omit or use zero.
-			presence (float): Reserved for compatibility. Omit or use zero.
-			max_tokens (int): Maximum output-token count.
-			stops (Optional[List[str]]): Stop sequences.
-			instruct (str): System instruction text.
-			response_format (str): Requested response MIME type.
-			tools (Optional[List[str]]): Server-side tool identifiers.
-			tool_choice (Optional[str]): Tool-selection behavior.
-			reasoning (str): Thinking-level value.
-			modalities (Optional[List[str]]): Requested output modalities.
-			media_resolution (str): Leave empty for text interactions.
-			context (Optional[List[Dict[str, Any]]]): Client-managed conversation history.
-			content (str): Additional application content.
-			urls (Optional[List[str]]): URL-context values.
-			max_urls (int): Maximum number of URLs.
-			response_schema (Any): Optional JSON Schema mapping or JSON string.
-			safety_profile (str): Optional threshold applied to the four supported harm categories.
-			file_search_store_names (Optional[List[str]]): File Search Store names.
-			stream (bool): Whether to stream response text.
-			stream_handler (Optional[Callable[[str], None]]): Text-delta callback.
+			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.0``.
+			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.0``.
+			top_k (int): Reserved for compatibility. Set to zero for Interactions. Defaults to ``0``.
+			frequency (float): Reserved for compatibility. Omit or use zero. Defaults to ``0.0``.
+			presence (float): Reserved for compatibility. Omit or use zero. Defaults to ``0.0``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
+			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
+			instruct (str): System instruction text. Defaults to ``''``.
+			response_format (str): Requested response MIME type. Defaults to ``''``.
+			tools (Optional[List[str]]): Server-side tool identifiers. Defaults to ``None``.
+			tool_choice (Optional[str]): Tool-selection behavior. Defaults to ``None``.
+			reasoning (str): Thinking-level value. Defaults to ``''``.
+			modalities (Optional[List[str]]): Requested output modalities. Defaults to ``None``.
+			media_resolution (str): Leave empty for text interactions. Defaults to ``''``.
+			context (Optional[List[Dict[str, Any]]]): Client-managed conversation history. Defaults to ``None``.
+			content (str): Additional application content. Defaults to ``''``.
+			urls (Optional[List[str]]): URL-context values. Defaults to ``None``.
+			max_urls (int): Maximum number of URLs. Defaults to ``0``.
+			response_schema (Any): Optional JSON Schema mapping or JSON string. Defaults to ``''``.
+			safety_profile (str): Optional threshold applied to the four supported harm categories. Defaults to ``''``.
+			file_search_store_names (Optional[List[str]]): File Search Store names. Defaults to ``None``.
+			stream (bool): Whether to stream response text. Defaults to ``False``.
+			stream_handler (Optional[Callable[[str], None]]): Text-delta callback. Defaults to ``None``.
 
 		Returns:
 			str: Generated response text.
@@ -1345,14 +1338,15 @@ class Chat( Gemini ):
 			ValueError: Raised when a required prompt, model, or API key is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'model', model )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'model', model, str, identifier=True )
 			self.prompt = prompt
 			self.model = model
-			if type( number ) is not int or number not in (0, 1):
-				raise ValueError( 'Only one output per interaction is supported.' )
-			if frequency or presence:
-				raise ValueError( 'Interactions does not support frequency or presence penalties.' )
+			throw_if( 'number', number, int, 0, 1 )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.number = number
 			self.candidate_count = self.number
 			self.temperature = temperature
@@ -1376,13 +1370,14 @@ class Chat( Gemini ):
 			self.response_schema = response_schema
 			self.safety_profile = safety_profile
 			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
-			if type( stream ) is not bool or (stream_handler is not None and not callable( stream_handler )):
+			throw_if( 'stream', stream, bool )
+			if stream_handler is not None and not callable( stream_handler ):
 				raise TypeError( 'Expected a Boolean stream flag and an optional callback.' )
 			if media_resolution:
 				raise ValueError( 'Text interactions do not accept media resolution.' )
 			self.stream = stream
 			self.stream_handler = stream_handler
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
@@ -1435,7 +1430,7 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'generate_text( self, prompt: str, model: str, number: int, temperature: float, top_p: float, top_k: int, frequency: float, presence: float, max_tokens: int, stops: Optional[List[str]], instruct: str, response_format: str, tools: Optional[List[str]], tool_choice: Optional[str], reasoning: str, modalities: Optional[List[str]], media_resolution: str, context: Optional[List[Dict[str, Any]]], content: str, urls: Optional[List[str]], max_urls: int, response_schema: Any, safety_profile: str, file_search_store_names: Optional[List[str]], stream: bool, stream_handler: Optional[Callable[[str], None]] ) -> str'
+			exception.method = 'generate_text( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -1468,6 +1463,12 @@ class Images( Gemini ):
 		output_image_content (Optional[Any]): Image content from the latest Interaction.
 		grounding_metadata (Optional[Any]): Grounding data retained for UI compatibility.
 		grounding_sources (List[Dict[str, Any]]): Normalized grounding records.
+		file_path (Optional[str]): Local input image path.
+		grounded (bool): Enable search grounding.
+		image_only (bool): Request only image output.
+		image_search (bool): Include image search results.
+		media_resolution (Optional[str]): Selected media resolution.
+		request (Dict[str, Any]): Prepared Interactions request.
 	"""
 	
 	client: Optional[ genai.Client ]
@@ -1488,6 +1489,12 @@ class Images( Gemini ):
 	output_image_content: Optional[ Any ]
 	grounding_metadata: Optional[ Any ]
 	grounding_sources: List[ Dict[ str, Any ] ]
+	file_path: Optional[ str ]
+	grounded: bool
+	image_only: bool
+	image_search: bool
+	media_resolution: Optional[ str ]
+	request: Dict[ str, Any ]
 	
 	def __init__( self, model: str='gemini-3.1-flash-image' ) -> None:
 		"""Initialize the Images wrapper.
@@ -1539,6 +1546,11 @@ class Images( Gemini ):
 		self.output_image_content = None
 		self.grounding_metadata = None
 		self.grounding_sources = [ ]
+		self.file_path = None
+		self.grounded = False
+		self.image_only = False
+		self.image_search = False
+		self.request = { }
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -1711,12 +1723,11 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
-			self.model = model
-			self.model_name = self.model
-			self.image_size_models = { 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image',
+			throw_if( 'model', model, str, identifier=True )
+
+			image_size_models = { 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image',
 				'gemini-3-pro-image', }
-			return self.model_name in self.image_size_models
+			return model in image_size_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1742,11 +1753,10 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
-			self.model = model
-			self.model_name = self.model
-			self.search_grounding_models = { 'gemini-3.1-flash-image', 'gemini-3-pro-image', }
-			return self.model_name in self.search_grounding_models
+			throw_if( 'model', model, str, identifier=True )
+
+			search_grounding_models = { 'gemini-3.1-flash-image', 'gemini-3-pro-image', }
+			return model in search_grounding_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1772,10 +1782,9 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
-			self.model = model
-			self.model_name = self.model
-			return self.model_name == 'gemini-3.1-flash-image'
+			throw_if( 'model', model, str, identifier=True )
+
+			return model == 'gemini-3.1-flash-image'
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1784,8 +1793,7 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None,
-		image_only: bool=False ) -> List[ str ]:
+	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None, image_only: bool=False ) -> List[ str ]:
 		"""Normalize the requested response modes.
 
 		Purpose:
@@ -1793,8 +1801,8 @@ class Images( Gemini ):
 			to build the Interactions response format.
 
 		Args:
-			response_modalities (Optional[str]): Jeni response-mode value.
-			image_only (bool): Whether image output must be included.
+			response_modalities (Optional[str]): Jeni response-mode value. Defaults to ``None``.
+			image_only (bool): Whether image output must be included. Defaults to ``False``.
 
 		Returns:
 			List[str]: Normalized response modes.
@@ -1804,17 +1812,18 @@ class Images( Gemini ):
 		"""
 		try:
 			self.response_mode = response_modalities
+			throw_if( 'image_only', image_only, bool )
 			self.image_only = image_only
-			self.mode_name = self.response_mode.lower( ) if self.response_mode else ''
-			if self.mode_name and self.mode_name not in self.modality_options:
+			mode_name = self.response_mode.lower( ) if self.response_mode else ''
+			if mode_name and mode_name not in self.modality_options:
 				raise ValueError( 'Unsupported response modality.' )
-			if self.mode_name == 'text_and_image':
+			if mode_name == 'text_and_image':
 				return [ 'text', 'image', ]
 			
-			if self.mode_name == 'text':
+			if mode_name == 'text':
 				return [ 'text', ]
 			
-			if self.mode_name == 'image':
+			if mode_name == 'image':
 				return [ 'image', ]
 			
 			if self.image_only:
@@ -1825,7 +1834,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'normalize_response_modalities( self, response_modalities: Optional[str], image_only: bool ) -> List[str]'
+			exception.method = 'normalize_response_modalities( self, **args ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1847,16 +1856,16 @@ class Images( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path )
+			throw_if( 'path', path, str, identifier=True )
 			self.file_path = path
-			self.file_suffix = Path( self.file_path ).suffix.lower( )
-			if self.file_suffix in ('.jpg', '.jpeg'):
+			file_suffix = Path( self.file_path ).suffix.lower( )
+			if file_suffix in ('.jpg', '.jpeg'):
 				return 'image/jpeg'
 			
-			if self.file_suffix == '.webp':
+			if file_suffix == '.webp':
 				return 'image/webp'
 			
-			if self.file_suffix == '.gif':
+			if file_suffix == '.gif':
 				return 'image/gif'
 			
 			return 'image/png'
@@ -1868,8 +1877,7 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_image_input( self, prompt: str,
-		path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_image_input( self, prompt: str, path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions text and image input.
 
 		Purpose:
@@ -1878,7 +1886,7 @@ class Images( Gemini ):
 
 		Args:
 			prompt (str): Image-generation, analysis, or editing instruction.
-			path (Optional[str]): Optional local image path.
+			path (Optional[str]): Optional local image path. Defaults to ``None``.
 
 		Returns:
 			List[Dict[str, Any]]: Interactions-compatible input content.
@@ -1888,29 +1896,28 @@ class Images( Gemini ):
 			ValueError: Raised when ``prompt`` is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			self.prompt = prompt
 			self.file_path = path
-			self.input_content = [ { 'type': 'text', 'text': self.prompt.strip( ), }, ]
+			self.input_content = [ { 'type': 'text', 'text': self.prompt, }, ]
 			if self.file_path:
-				self.image_bytes = Path( self.file_path ).read_bytes( )
-				throw_if( 'image_bytes', self.image_bytes )
-				self.image_data = base64.b64encode( self.image_bytes ).decode( 'utf-8' )
-				self.image_mime_type = self.get_image_mime_type( self.file_path )
-				self.input_content.append( { 'type': 'image', 'data': self.image_data,
-					'mime_type': self.image_mime_type, } )
+				image_bytes = Path( self.file_path ).read_bytes( )
+				throw_if( 'image_bytes', image_bytes )
+				image_data = base64.b64encode( image_bytes ).decode( 'utf-8' )
+				image_mime_type = self.get_image_mime_type( self.file_path )
+				self.input_content.append( { 'type': 'image', 'data': image_data,
+					'mime_type': image_mime_type, } )
 			
 			return self.input_content
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_image_input( self, prompt: str, path: Optional[str] ) -> List[Dict[str, Any]]'
+			exception.method = 'build_image_input( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None,
-		top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions image generation configuration.
 
 		Purpose:
@@ -1918,9 +1925,9 @@ class Images( Gemini ):
 			configuration.
 
 		Args:
-			temperature (Optional[float]): Sampling temperature.
-			top_p (Optional[float]): Top-p sampling value.
-			max_tokens (Optional[int]): Maximum output-token count.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -1931,29 +1938,19 @@ class Images( Gemini ):
 		try:
 			self.temperature = temperature
 			self.top_p = top_p
-			self.max_output_tokens = max_tokens
-			self.generation_config = { }
-			if self.temperature is not None:
-				self.generation_config[ 'temperature' ] = self.temperature
-			
-			if self.top_p is not None:
-				self.generation_config[ 'top_p' ] = self.top_p
-			
-			if self.max_output_tokens is not None and self.max_output_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = (self.max_output_tokens)
-			
+			self.max_tokens = max_tokens
+			self.max_output_tokens = self.max_tokens
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_generation_config( self, temperature: Optional[float], top_p: Optional[float], max_tokens: Optional[int] ) -> Dict[str, Any]'
+			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_modalities: Optional[ str ]=None,
-		image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None,
-		output_mime_type: Optional[ str ]=None ) -> Any:
+	def build_response_format( self, response_modalities: Optional[ str ]=None, image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None, output_mime_type: Optional[ str ]=None ) -> Any:
 		"""Build the Interactions image response format.
 
 		Purpose:
@@ -1961,11 +1958,11 @@ class Images( Gemini ):
 			MIME type, aspect ratio, and output-size settings to the image format.
 
 		Args:
-			response_modalities (Optional[str]): Jeni response-mode value.
-			image_only (bool): Whether image output must be included.
-			aspect (Optional[str]): Requested output-image aspect ratio.
-			resolution (Optional[str]): Requested output-image size.
-			output_mime_type (Optional[str]): Requested generated-image MIME type.
+			response_modalities (Optional[str]): Jeni response-mode value. Defaults to ``None``.
+			image_only (bool): Whether image output must be included. Defaults to ``False``.
+			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
+			resolution (Optional[str]): Requested output-image size. Defaults to ``None``.
+			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
 
 		Returns:
 			Any: Interactions response-format object or list.
@@ -1981,41 +1978,41 @@ class Images( Gemini ):
 			self.output_mime_type = output_mime_type
 			self.response_modalities = self.normalize_response_modalities(
 				response_modalities=self.response_mode, image_only=self.image_only )
-			self.response_formats: List[ Dict[ str, Any ] ] = [ ]
+			response_formats: List[ Dict[ str, Any ] ] = [ ]
 			for modality in self.response_modalities:
 				if modality == 'text':
-					self.response_formats.append( { 'type': 'text', } )
+					response_formats.append( { 'type': 'text', } )
 				
 				elif modality == 'image':
-					self.image_format: Dict[ str, Any ] = { 'type': 'image', }
+					image_format: Dict[ str, Any ] = { 'type': 'image', }
 					if self.output_mime_type:
 						if self.output_mime_type not in self.mime_options:
 							raise ValueError( 'Unsupported image output MIME type.' )
-						self.image_format[ 'mime_type' ] = (self.output_mime_type)
+						image_format[ 'mime_type' ] = (self.output_mime_type)
 					
 					if self.aspect_ratio:
-						self.image_format[ 'aspect_ratio' ] = (self.aspect_ratio)
+						image_format[ 'aspect_ratio' ] = (self.aspect_ratio)
 					
 					if self.aspect_ratio and self.aspect_ratio not in self.aspect_options:
 						raise ValueError( 'Unsupported aspect ratio for the selected image model.' )
 					if self.size:
 						if self.size not in self.size_options:
 							raise ValueError( 'Unsupported image size for the selected model.' )
-						self.image_format[ 'image_size' ] = self.size
+						image_format[ 'image_size' ] = self.size
 					
-					self.response_formats.append( self.image_format )
+					response_formats.append( image_format )
 			
-			if len( self.response_formats ) == 1:
-				self.response_format_value = self.response_formats[ 0 ]
+			if len( response_formats ) == 1:
+				self.response_format_value = response_formats[ 0 ]
 			else:
-				self.response_format_value = self.response_formats
+				self.response_format_value = response_formats
 			
 			return self.response_format_value
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_response_format( self, response_modalities: Optional[str], image_only: bool, aspect: Optional[str], resolution: Optional[str], output_mime_type: Optional[str] ) -> Any'
+			exception.method = 'build_response_format( self, **args ) -> Any'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2027,8 +2024,8 @@ class Images( Gemini ):
 			optionally enables Google Image Search when supported by the selected model.
 
 		Args:
-			grounded (bool): Whether Google Web Search grounding is enabled.
-			image_search (bool): Whether Google Image Search grounding is enabled.
+			grounded (bool): Whether Google Web Search grounding is enabled. Defaults to ``False``.
+			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
 
 		Returns:
 			List[Dict[str, Any]]: Interactions tool declarations.
@@ -2037,6 +2034,8 @@ class Images( Gemini ):
 			Error: Raised when grounding-tool construction fails.
 		"""
 		try:
+			throw_if( 'grounded', grounded, bool )
+			throw_if( 'image_search', image_search, bool )
 			self.grounded = grounded
 			self.image_search = image_search
 			self.tool_objects = [ ]
@@ -2046,25 +2045,25 @@ class Images( Gemini ):
 			if not self.supports_search_grounding( self.model ):
 				return self.tool_objects
 			
-			self.search_types: List[ str ] = [ ]
+			search_types: List[ str ] = [ ]
 			if self.grounded:
-				self.search_types.append( 'web_search' )
+				search_types.append( 'web_search' )
 			
 			if (self.image_search and self.supports_image_search( self.model )):
-				self.search_types.append( 'image_search' )
+				search_types.append( 'image_search' )
 			
-			self.search_tool: Dict[ str, Any ] = { 'type': 'google_search', }
+			search_tool: Dict[ str, Any ] = { 'type': 'google_search', }
 			
-			if self.search_types:
-				self.search_tool[ 'search_types' ] = self.search_types
+			if search_types:
+				search_tool[ 'search_types' ] = search_types
 			
-			self.tool_objects.append( self.search_tool )
+			self.tool_objects.append( search_tool )
 			return self.tool_objects
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_grounding_tools( self, grounded: bool, image_search: bool ) -> List[Dict[str, Any]]'
+			exception.method = 'build_grounding_tools( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2092,18 +2091,18 @@ class Images( Gemini ):
 			if self.output_image_content is None:
 				return None
 			
-			self.output_image_data = self.output_image_content.data
-			if not self.output_image_data:
+			output_image_data = self.output_image_content.data
+			if not output_image_data:
 				return None
 			
-			self.decoded_image = base64.b64decode( self.output_image_data )
-			with PIL.Image.open( io.BytesIO( self.decoded_image ) ) as source:
+			decoded_image = base64.b64decode( output_image_data )
+			with PIL.Image.open( io.BytesIO( decoded_image ) ) as source:
 				return source.copy( )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'extract_image( self, interaction: Any ) -> Optional[ Image ]'
+			exception.method = 'extract_image( self, interaction: Any ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2133,7 +2132,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = ('extract_text( self, interaction: Any ) -> Optional[ str ]')
+			exception.method = 'extract_text( self, interaction: Any ) -> Optional[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2157,14 +2156,14 @@ class Images( Gemini ):
 			if self.interaction is None:
 				return
 			
-			self.steps = self.interaction.steps or [ ]
-			for step in self.steps:
-				self.step_type = str( step.type or '' ).strip( )
-				if self.step_type != 'google_search_result':
+			steps = self.interaction.steps or [ ]
+			for step in steps:
+				step_type = str( step.type or '' ).strip( )
+				if step_type != 'google_search_result':
 					continue
 				
-				self.result = step.result
-				self.grounding_sources.append( { 'type': self.step_type, 'result': self.result, } )
+				result = step.result
+				self.grounding_sources.append( { 'type': step_type, 'result': result, } )
 			
 			if self.grounding_sources:
 				self.grounding_metadata = self.grounding_sources
@@ -2176,13 +2175,7 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None,
-		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
-		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
-		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
-		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
-		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
-		image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> Any:
+	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None, aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> Any:
 		"""Execute an image Interaction.
 
 		Purpose:
@@ -2193,21 +2186,21 @@ class Images( Gemini ):
 		Args:
 			prompt (str): Image-generation, analysis, or editing instruction.
 			model (str): Gemini image-model identifier.
-			path (Optional[str]): Optional local image path.
-			aspect (Optional[str]): Requested output-image aspect ratio.
-			number (Optional[int]): One result per request. Defaults to one.
-			temperature (Optional[float]): Sampling temperature.
-			top_p (Optional[float]): Top-p sampling value.
-			frequency (Optional[float]): Reserved for compatibility. Omit or use zero.
-			presence (Optional[float]): Reserved for compatibility. Omit or use zero.
-			max_tokens (Optional[int]): Maximum output-token count.
-			resolution (Optional[str]): Requested generated-image size.
-			instruct (Optional[str]): System instruction text.
-			output_mime_type (Optional[str]): Requested generated-image MIME type.
-			response_modalities (Optional[str]): Requested response-mode value.
-			image_only (bool): Whether image output must be included.
-			grounded (bool): Whether Google Search grounding is enabled.
-			image_search (bool): Whether Google Image Search grounding is enabled.
+			path (Optional[str]): Optional local image path. Defaults to ``None``.
+			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
+			number (int): One result per request. Defaults to one.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
+			instruct (Optional[str]): System instruction text. Defaults to ``None``.
+			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
+			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
+			image_only (bool): Whether image output must be included. Defaults to ``False``.
+			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
+			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
 
 		Returns:
 			Any: Completed Gemini Interaction.
@@ -2217,16 +2210,17 @@ class Images( Gemini ):
 			ValueError: Raised when ``prompt``, ``model``, or the API key is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'model', model )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'model', model, str, identifier=True )
 			self.prompt = prompt
 			self.model = model
 			self.file_path = path
 			self.aspect_ratio = aspect
-			if type( number ) is not int or number not in (0, 1):
-				raise ValueError( 'Only one output per interaction is supported.' )
-			if frequency or presence:
-				raise ValueError( 'Interactions does not support frequency or presence penalties.' )
+			throw_if( 'number', number, int, 0, 1 )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.number = number
 			self.temperature = temperature
 			self.top_p = top_p
@@ -2239,8 +2233,6 @@ class Images( Gemini ):
 			self.response_mode = response_modalities
 			if model not in self.model_options:
 				raise ValueError( 'Unsupported image model.' )
-			if any( type( flag ) is not bool for flag in (image_only, grounded, image_search) ):
-				raise TypeError( 'Image flags must be Boolean.' )
 			if grounded and not self.supports_search_grounding( self.model ):
 				raise ValueError( 'Search grounding is unavailable for this model.' )
 			if image_search and not self.supports_image_search( self.model ):
@@ -2248,7 +2240,7 @@ class Images( Gemini ):
 			self.image_only = image_only
 			self.grounded = grounded
 			self.image_search = image_search
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			self.input_content = self.build_image_input( prompt=self.prompt, path=self.file_path )
 			self.generation_config = self.build_generation_config( temperature=self.temperature,
@@ -2262,14 +2254,14 @@ class Images( Gemini ):
 			self.tool_objects = self.build_grounding_tools( grounded=self.grounded,
 				image_search=self.image_search )
 			
-			self.request: Dict[ str, Any ] = { 'model': self.model, 'input': self.input_content,
+			self.request = { 'model': self.model, 'input': self.input_content,
 				'response_format': self.response_format_value, 'store': False, }
 			
 			if self.instructions:
 				self.request[ 'system_instruction' ] = self.instructions
 			
 			if self.generation_config:
-				self.request[ 'generation_config' ] = (self.generation_config)
+				self.request[ 'generation_config' ] = self.generation_config
 			
 			if self.tool_objects:
 				self.request[ 'tools' ] = self.tool_objects
@@ -2310,7 +2302,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = ('get_first_image( self ) -> Optional[ PIL.Image.Image ]')
+			exception.method = 'get_first_image( self ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2336,15 +2328,11 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = ('get_output_text( self ) -> Optional[ str ]')
+			exception.method = 'get_output_text( self ) -> Optional[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: str=None,
-		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
-		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
-		output_mime_type: str=None, response_modalities: str=None, grounded: bool=False,
-		image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+	def generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
 		"""Generate an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2353,20 +2341,20 @@ class Images( Gemini ):
 
 		Args:
 			prompt (str): Image-generation instruction.
-			model (str): Gemini image-model identifier.
-			aspect (str): Requested output-image aspect ratio.
+			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
+			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
 			number (int): One result per request. Defaults to one.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Reserved for compatibility. Omit or use zero.
-			presence (float): Reserved for compatibility. Omit or use zero.
-			max_tokens (int): Maximum output-token count.
-			resolution (str): Requested generated-image size.
-			instruct (str): System instruction text.
-			output_mime_type (str): Requested generated-image MIME type.
-			response_modalities (str): Requested response-mode value.
-			grounded (bool): Whether Google Search grounding is enabled.
-			image_search (bool): Whether Google Image Search grounding is enabled.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
+			instruct (Optional[str]): System instruction text. Defaults to ``None``.
+			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
+			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
+			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
+			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
 
 		Returns:
 			Optional[PIL.Image.Image]: Generated image, or None when no image is returned.
@@ -2376,7 +2364,7 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			self.interaction = self.execute_interaction( prompt=prompt, model=model, path=None,
 				aspect=aspect, number=number, temperature=temperature, top_p=top_p,
 				frequency=frequency, presence=presence, max_tokens=max_tokens,
@@ -2389,15 +2377,11 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'generate( self, **args ) -> Optional[PIL.Image.Image]'
+			exception.method = 'generate( self, **args ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None,
-		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
-		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
-		output_mime_type: str=None, response_modalities: str=None,
-		grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]:
+	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]:
 		"""Analyze an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2407,20 +2391,20 @@ class Images( Gemini ):
 		Args:
 			prompt (str): Image-analysis instruction.
 			path (str): Local image path.
-			model (str): Gemini image-model identifier.
-			aspect (str): Aspect-ratio value retained for compatibility.
+			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
+			aspect (Optional[str]): Aspect-ratio value retained for compatibility. Defaults to ``None``.
 			number (int): One result per request. Defaults to one.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Reserved for compatibility. Omit or use zero.
-			presence (float): Reserved for compatibility. Omit or use zero.
-			max_tokens (int): Maximum output-token count.
-			resolution (str): Leave empty for text interactions.
-			instruct (str): System instruction text.
-			output_mime_type (str): Output MIME type retained for compatibility.
-			response_modalities (str): Requested response-mode value.
-			grounded (bool): Whether Google Search grounding is enabled.
-			image_search (bool): Whether Google Image Search grounding is enabled.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			resolution (Optional[str]): Leave empty for text interactions. Defaults to ``None``.
+			instruct (Optional[str]): System instruction text. Defaults to ``None``.
+			output_mime_type (Optional[str]): Output MIME type retained for compatibility. Defaults to ``None``.
+			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
+			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
+			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
 
 		Returns:
 			Optional[str]: Generated image analysis, or None when no text is returned.
@@ -2430,8 +2414,8 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'path', path )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'path', path, str, identifier=True )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2446,15 +2430,11 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'analyze( self, **args ) -> Optional[str]'
+			exception.method = 'analyze( self, **args ) ->  Optional[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None,
-		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
-		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
-		output_mime_type: str=None, response_modalities: str=None, grounded: bool=False,
-		image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
 		"""Edit an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2464,20 +2444,20 @@ class Images( Gemini ):
 		Args:
 			prompt (str): Image-editing instruction.
 			path (str): Local source-image path.
-			model (str): Gemini image-model identifier.
-			aspect (str): Requested output-image aspect ratio.
+			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
+			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
 			number (int): One result per request. Defaults to one.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Reserved for compatibility. Omit or use zero.
-			presence (float): Reserved for compatibility. Omit or use zero.
-			max_tokens (int): Maximum output-token count.
-			resolution (str): Requested generated-image size.
-			instruct (str): System instruction text.
-			output_mime_type (str): Requested generated-image MIME type.
-			response_modalities (str): Requested response-mode value.
-			grounded (bool): Whether Google Search grounding is enabled.
-			image_search (bool): Whether Google Image Search grounding is enabled.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
+			instruct (Optional[str]): System instruction text. Defaults to ``None``.
+			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
+			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
+			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
+			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
 
 		Returns:
 			Optional[PIL.Image.Image]: Edited image, or None when no image is returned.
@@ -2487,8 +2467,8 @@ class Images( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'path', path )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'path', path, str, identifier=True )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2503,7 +2483,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'edit( self, **args ) -> Optional[PIL.Image.Image]'
+			exception.method = 'edit( self, **args ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -2528,6 +2508,7 @@ class Embeddings( Gemini ):
 		embedding_config (Optional[EmbedContentConfig]): Embedding request configuration.
 		contents (Optional[Union[str, List[str], List[Content]]]): Model-specific input documents.
 		input_text (Optional[str | List[str]]): Original normalized text input.
+		config_values (Dict[str, Any]): Embedding configuration arguments.
 	"""
 	
 	client: Optional[ genai.Client ]
@@ -2540,7 +2521,8 @@ class Embeddings( Gemini ):
 	title: Optional[ str ]
 	embedding_config: Optional[ EmbedContentConfig ]
 	contents: Optional[ Union[ str, List[ str ], List[ Content ] ] ]
-	input_text: Optional[ str | List[ str ] ]
+	input_text: Optional[ Union[ str, List[ str ] ] ]
+	config_values: Dict[ str, Any ]
 	
 	def __init__( self, model: str='gemini-embedding-2' ) -> None:
 		"""Initialize the embeddings wrapper.
@@ -2568,6 +2550,7 @@ class Embeddings( Gemini ):
 		self.embedding_config = None
 		self.contents = None
 		self.input_text = None
+		self.config_values = { }
 
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -2633,11 +2616,11 @@ class Embeddings( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Embeddings'
-			exception.method = ('normalize_dimensions( self, dimensions: int ) -> Optional[ int ]')
+			exception.method = 'normalize_dimensions( self, dimensions: int=0 ) -> Optional[ int ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def normalize_contents( self, text: str | List[ str ] ) -> str | List[ str ]:
+	def normalize_contents( self, text: Union[ str, List[ str ] ] ) -> Union[ str, List[ str ] ]:
 		"""Normalize embedding input.
 
 		Purpose:
@@ -2645,7 +2628,7 @@ class Embeddings( Gemini ):
 			list of independent strings.
 
 		Args:
-			text (str | List[str]): Text or text values to embed.
+			text (Union[str, List[str]]): Text or text values to embed.
 
 		Returns:
 			str | List[str]: Normalized embedding input.
@@ -2655,15 +2638,11 @@ class Embeddings( Gemini ):
 			ValueError: Raised when no usable text remains.
 		"""
 		try:
-			throw_if( 'text', text )
+			throw_if( 'text', text, (str, list) )
 			self.input_text = text
 			if isinstance( self.input_text, list ):
 				for item in self.input_text:
-					throw_if( 'chunk', item )
-					if not isinstance( item, str ):
-						raise TypeError( 'Each chunk must be a string.' )
-			elif not isinstance( self.input_text, str ):
-				raise TypeError( 'Expected text or a list of strings.' )
+					throw_if( 'chunk', item, str )
 			self.contents = self.input_text
 			return self.contents
 		except Exception as e:
@@ -2674,8 +2653,7 @@ class Embeddings( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_embedding_config( self, model: str, dimensions: int=0, task_type: str='',
-		title: str='' ) -> EmbedContentConfig:
+	def build_embedding_config( self, model: str, dimensions: int=0, task_type: str='', title: str='' ) -> EmbedContentConfig:
 		"""Build the embedding request configuration.
 
 		Purpose:
@@ -2685,8 +2663,8 @@ class Embeddings( Gemini ):
 		Args:
 			model (str): Gemini embedding model identifier.
 			dimensions (int): Output size from 128 to 3072, or 0 for the model default.
-			task_type (str): Optional embedding task type.
-			title (str): Optional retrieval-document title.
+			task_type (str): Optional embedding task type. Defaults to ``''``.
+			title (str): Optional retrieval-document title. Defaults to ``''``.
 
 		Returns:
 			EmbedContentConfig: Provider embedding configuration.
@@ -2696,7 +2674,7 @@ class Embeddings( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			throw_if( 'model', model )
+			throw_if( 'model', model, str, identifier=True )
 			self.model = model
 			self.dimensions = self.normalize_dimensions( dimensions )
 			if self.model not in self.model_options or task_type not in self.task_options:
@@ -2705,7 +2683,7 @@ class Embeddings( Gemini ):
 				raise ValueError( 'A title requires a retrieval document.' )
 			self.task_type = task_type
 			self.title = title
-			self.config_values: Dict[ str, Any ] = { }
+			self.config_values = { }
 			if self.dimensions is not None:
 				self.config_values[ 'output_dimensionality' ] = self.dimensions
 			
@@ -2741,18 +2719,18 @@ class Embeddings( Gemini ):
 		try:
 			if self.response is None or not self.response.embeddings:
 				raise ValueError( 'No embeddings returned.' )
-			self.response_embeddings = self.response.embeddings
+			response_embeddings = self.response.embeddings
 			expected = len( self.input_text ) if isinstance( self.input_text, list ) else 1
-			if len( self.response_embeddings ) != expected:
+			if len( response_embeddings ) != expected:
 				raise ValueError( 'Gemini must return one vector per input.' )
 			vectors = [ ]
-			for item in self.response_embeddings:
-				self.values = item.values
-				if not self.values or len( self.values ) != (self.dimensions or 3072):
+			for item in response_embeddings:
+				values = item.values
+				if not values or len( values ) != (self.dimensions or 3072):
 					raise ValueError( 'Unexpected embedding dimension.' )
-				if not all( type( value ) in (float, int) and math.isfinite( value ) for value in self.values ):
+				if not all( type( value ) in (float, int) and math.isfinite( value ) for value in values ):
 					raise ValueError( 'A vector contains invalid coordinates.' )
-				vectors.append( self.values )
+				vectors.append( values )
 			self.embeddings = vectors
 			self.embedding = self.embeddings if isinstance( self.input_text, list ) else self.embeddings[ 0 ]
 			return self.embedding
@@ -2764,9 +2742,7 @@ class Embeddings( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def create( self, text: str | List[ str ], model: str='gemini-embedding-2',
-		dimensions: int=0, task_type: str='', title: str='',
-		encoding_format: str='float' ) -> Union[ List[ float ], List[ List[ float ] ] ]:
+	def create( self, text: Union[ str, List[ str ] ], model: str='gemini-embedding-2', dimensions: int=0, task_type: str='', title: str='', encoding_format: str='float' ) -> Union[ List[ float ], List[ List[ float ] ] ]:
 		"""Create text embeddings.
 
 		Purpose:
@@ -2774,12 +2750,12 @@ class Embeddings( Gemini ):
 			the specialized Gemini embeddings operation, and returns the extracted vector data.
 
 		Args:
-			text (str | List[str]): Text or independent text values to embed.
-			model (str): Gemini embedding model identifier.
+			text (Union[str, List[str]]): Text or independent text values to embed.
+			model (str): Gemini embedding model identifier. Defaults to ``'gemini-embedding-2'``.
 			dimensions (int): Output size from 128 to 3072, or 0 for the model default.
-			task_type (str): Optional embedding task type.
-			title (str): Optional retrieval-document title.
-			encoding_format (str): Application-facing encoding selection.
+			task_type (str): Optional embedding task type. Defaults to ``''``.
+			title (str): Optional retrieval-document title. Defaults to ``''``.
+			encoding_format (str): Application-facing encoding selection. Defaults to ``'float'``.
 
 		Returns:
 			Union[List[float], List[List[float]]]: Generated embedding vector or vectors.
@@ -2789,8 +2765,8 @@ class Embeddings( Gemini ):
 			ValueError: Raised when required input, model, API key, or encoding is invalid.
 		"""
 		try:
-			throw_if( 'text', text )
-			throw_if( 'model', model )
+			throw_if( 'text', text, (str, list) )
+			throw_if( 'model', model, str, identifier=True )
 			self.input_text = text
 			self.model = model
 			self.dimensions = dimensions
@@ -2816,7 +2792,7 @@ class Embeddings( Gemini ):
 					elif self.task_type:
 						chunk = f'task: {tasks[ self.task_type ]} | query: {chunk}'
 					self.contents.append( Content( parts=[ Part( text=chunk ) ] ) )
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			self.response = self.client.models.embed_content( model=self.model,
@@ -2827,7 +2803,7 @@ class Embeddings( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Embeddings'
-			exception.method = 'create( self, **args ) -> Union[List[float], List[List[float]]]'
+			exception.method = 'create( self, **args ) -> Union[ List[ float ], List[ List[ float ] ] ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -2853,6 +2829,11 @@ class TTS( Gemini ):
 		audio_bytes (Optional[bytes]): Generated WAV audio.
 		pcm_bytes (Optional[bytes]): Raw PCM audio returned by Gemini.
 		generation_config (Dict[str, Any]): Interactions speech-generation configuration.
+		channel_count (Optional[int]): Audio channels.
+		pcm_data (Optional[bytes]): PCM samples for WAV encoding.
+		sample_rate (Optional[int]): Samples per second.
+		sample_width (Optional[int]): Bytes per sample.
+		text (Optional[str]): Text supplied for synthesis.
 	"""
 	
 	client: Optional[ genai.Client ]
@@ -2867,6 +2848,11 @@ class TTS( Gemini ):
 	audio_bytes: Optional[ bytes ]
 	pcm_bytes: Optional[ bytes ]
 	generation_config: Dict[ str, Any ]
+	channel_count: Optional[ int ]
+	pcm_data: Optional[ bytes ]
+	sample_rate: Optional[ int ]
+	sample_width: Optional[ int ]
+	text: Optional[ str ]
 	
 	def __init__( self, model: str='gemini-3.8-flash-tts' ) -> None:
 		"""Initialize the TTS wrapper.
@@ -2905,6 +2891,11 @@ class TTS( Gemini ):
 		self.pcm_bytes = None
 		self.generation_config = { }
 		self.response_modalities = [ 'audio' ]
+		self.channel_count = None
+		self.pcm_data = None
+		self.sample_rate = None
+		self.sample_width = None
+		self.text = None
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -2946,8 +2937,7 @@ class TTS( Gemini ):
 			'Sadachbia', 'Sadaltager', 'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix', 'Zephyr',
 			'Zubenelgenubi', ]
 	
-	def to_wave_bytes( self, pcm_data: bytes, rate: int=24000, channels: int=1,
-		sample_width: int=2 ) -> bytes:
+	def to_wave_bytes( self, pcm_data: bytes, rate: int=24000, channels: int=1, sample_width: int=2 ) -> bytes:
 		"""Wrap PCM audio in a WAV container.
 
 		Purpose:
@@ -2956,9 +2946,9 @@ class TTS( Gemini ):
 
 		Args:
 			pcm_data (bytes): Raw PCM audio.
-			rate (int): Audio sample rate in hertz.
-			channels (int): Audio channel count.
-			sample_width (int): Sample width in bytes.
+			rate (int): Audio sample rate in hertz. Defaults to ``24000``.
+			channels (int): Audio channel count. Defaults to ``1``.
+			sample_width (int): Sample width in bytes. Defaults to ``2``.
 
 		Returns:
 			bytes: Complete WAV file bytes.
@@ -2968,12 +2958,14 @@ class TTS( Gemini ):
 			ValueError: Raised when ``pcm_data`` is missing.
 		"""
 		try:
-			
-			throw_if( 'pcm_data', pcm_data )
+			throw_if( 'pcm_data', pcm_data, bytes )
+			throw_if( 'rate', rate, int, minimum=1 )
+			throw_if( 'channels', channels, int, minimum=1 )
+			throw_if( 'sample_width', sample_width, int, 1, 4 )
 			self.pcm_data = pcm_data
 			self.sample_rate = rate
 			self.channel_count = channels
-			self.sample_width = sample_width			
+			self.sample_width = sample_width
 			with io.BytesIO( ) as buffer:
 				with wave.open( buffer, 'wb' ) as wave_file:
 					wave_file.setnchannels( self.channel_count )
@@ -2997,7 +2989,7 @@ class TTS( Gemini ):
 			Uses Kore only when the caller omits the voice. Rejects unknown identifiers.
 
 		Args:
-			voice (Optional[str]): Candidate Gemini voice name.
+			voice (Optional[str]): Candidate Gemini voice name. Defaults to ``None``.
 
 		Returns:
 			str: Supported Gemini voice name.
@@ -3014,12 +3006,11 @@ class TTS( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = ('normalize_voice( self, voice: Optional[ str ] ) -> str')
+			exception.method = 'normalize_voice( self, voice: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
-	def normalize_tts_prompt( self, text: str, speed: Optional[ float ]=None,
-		instruct: Optional[ str ]=None ) -> str:
+	def normalize_tts_prompt( self, text: str, speed: Optional[ float ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Build the controllable TTS prompt.
 
 		Purpose:
@@ -3028,8 +3019,8 @@ class TTS( Gemini ):
 
 		Args:
 			text (str): Text to synthesize.
-			speed (Optional[float]): Relative speech-rate control.
-			instruct (Optional[str]): Optional performance instruction.
+			speed (Optional[float]): Relative speech-rate control. Defaults to ``None``.
+			instruct (Optional[str]): Optional performance instruction. Defaults to ``None``.
 
 		Returns:
 			str: Complete Gemini TTS prompt.
@@ -3039,24 +3030,26 @@ class TTS( Gemini ):
 			ValueError: Raised when ``text`` is missing.
 		"""
 		try:
-			throw_if( 'text', text )
+			throw_if( 'text', text, str )
 			self.text = text
 			self.speed = speed
 			self.instructions = instruct
-			self.prompt_parts: List[ str ] = [ ]			
-			if self.instructions is not None and str( self.instructions ).strip( ):
-				self.prompt_parts.append( str( self.instructions ).strip( ) )
+			prompt_parts: List[ str ] = [ ]
+			if self.instructions is not None and self.instructions != '':
+				throw_if( 'instruct', self.instructions, str )
+				prompt_parts.append( self.instructions )
 			
 			if self.speed is not None:
+				throw_if( 'speed', self.speed, (int, float), minimum=0 )
 				if self.speed < 0.9:
-					self.prompt_parts.append( 'Read the following text slowly and clearly.' )
+					prompt_parts.append( 'Read the following text slowly and clearly.' )
 				
 				elif self.speed > 1.1:
-					self.prompt_parts.append(
+					prompt_parts.append(
 						'Read the following text at a faster, energetic pace.' )
 			
-			self.prompt_parts.append( str( self.text ).strip( ) )
-			self.input_text = '\n\n'.join( self.prompt_parts )
+			prompt_parts.append( self.text )
+			self.input_text = '\n\n'.join( prompt_parts )
 			return self.input_text
 		except Exception as e:
 			exception = Error( e )
@@ -3066,8 +3059,7 @@ class TTS( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, voice: str, temperature: Optional[ float ]=None,
-		top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, voice: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions speech-generation configuration.
 
 		Purpose:
@@ -3076,9 +3068,9 @@ class TTS( Gemini ):
 
 		Args:
 			voice (str): Supported Gemini voice name.
-			temperature (Optional[float]): Sampling temperature.
-			top_p (Optional[float]): Top-p sampling value.
-			max_tokens (Optional[int]): Maximum output-token count.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -3088,37 +3080,23 @@ class TTS( Gemini ):
 			ValueError: Raised when ``voice`` is missing.
 		"""
 		try:
-			throw_if( 'voice', voice )
+			throw_if( 'voice', voice, str, identifier=True )
 			self.voice = voice
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = { 'speech_config': [ { 'voice': self.voice, }, ], }
-			
-			if self.temperature is not None:
-				self.generation_config[ 'temperature' ] = self.temperature
-			
-			if self.top_p is not None:
-				self.generation_config[ 'top_p' ] = self.top_p
-			
-			if self.max_tokens is not None and self.max_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = (self.max_tokens)
-			
+			self.generation_config = self.sampling_config( )
+			self.generation_config[ 'speech_config' ] = [ { 'voice': self.voice } ]
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = ('build_generation_config( self, voice: str, '
-			                    'temperature: Optional[ float ], top_p: Optional[ float ], '
-			                    'max_tokens: Optional[ int ] ) -> Dict[ str, Any ]')
+			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def create_speech( self, text: str, filepath: str=None, model: str='gemini-3.8-flash-tts',
-		format: str='audio/wav', speed: float=None, voice: str=None, frequency: float=None,
-		presense: float=None, max_tokens: int=None, instruct: str=None, temperature: float=None,
-		top_p: float=None ) -> bytes | str | None:
+	def create_speech( self, text: str, filepath: Optional[ str ]=None, model: str='gemini-3.8-flash-tts', format: str='audio/wav', speed: Optional[ float ]=None, voice: Optional[ str ]=None, frequency: Optional[ float ]=None, presense: Optional[ float ]=None, max_tokens: Optional[ int ]=None, instruct: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None ) -> Union[ bytes, str ]:
 		"""Generate speech through the Gemini Interactions API.
 
 		Purpose:
@@ -3128,35 +3106,39 @@ class TTS( Gemini ):
 
 		Args:
 			text (str): Text to synthesize.
-			filepath (str): Optional output WAV path.
-			model (str): Gemini text-to-speech model.
-			format (str): Application-facing audio format.
-			speed (float): Relative speech-rate control.
-			voice (str): Prebuilt Gemini voice.
-			frequency (float): Frequency penalty retained for UI compatibility.
-			presense (float): Presence penalty retained for UI compatibility.
-			max_tokens (int): Maximum output-token count.
-			instruct (str): Optional speech-performance instruction.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
+			filepath (Optional[str]): Optional output WAV path. Defaults to ``None``.
+			model (str): Gemini text-to-speech model. Defaults to ``'gemini-3.8-flash-tts'``.
+			format (str): Application-facing audio format. Defaults to ``'audio/wav'``.
+			speed (Optional[float]): Relative speech-rate control. Defaults to ``None``.
+			voice (Optional[str]): Prebuilt Gemini voice. Defaults to ``None``.
+			frequency (Optional[float]): Frequency penalty retained for UI compatibility. Defaults to ``None``.
+			presense (Optional[float]): Presence penalty retained for UI compatibility. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			instruct (Optional[str]): Optional speech-performance instruction. Defaults to ``None``.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
 
 		Returns:
-			bytes | str | None: WAV bytes when no path is supplied, or the written file path.
+			Union[bytes, str]: WAV bytes when no path is supplied, or the written file path.
 
 		Raises:
 			Error: Raised when validation, request execution, decoding, or file writing fails.
 			ValueError: Raised when required input is missing or no audio is returned.
 		"""
 		try:
-			throw_if( 'text', text )
+			throw_if( 'text', text, str )
 			self.text = text
+			if filepath is not None:
+				throw_if( 'filepath', filepath, str, identifier=True )
 			self.audio_path = filepath
 			self.model = model
 			self.response_format = format
 			self.speed = speed
 			self.voice = voice
-			if frequency or presense:
-				raise ValueError( 'Speech generation does not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presense is not None:
+				throw_if( 'presense', presense, (int, float), 0, 0 )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presense
 			self.max_tokens = max_tokens
@@ -3178,7 +3160,7 @@ class TTS( Gemini ):
 			self.generation_config = self.build_generation_config( voice=self.voice,
 				temperature=self.temperature, top_p=self.top_p, max_tokens=self.max_tokens )
 			
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
@@ -3188,30 +3170,28 @@ class TTS( Gemini ):
 			
 			self.response = self.interaction
 			self.content_response = self.interaction
-			self.output_audio = self.interaction.output_audio
+			output_audio = self.interaction.output_audio
 			
-			if self.output_audio is None:
+			if output_audio is None:
 				raise ValueError( 'No audio output was returned by Gemini TTS.' )
 			
-			self.encoded_audio = self.output_audio.data
+			encoded_audio = output_audio.data
 			
-			if not self.encoded_audio:
+			if not encoded_audio:
 				raise ValueError( 'Gemini TTS returned an empty audio payload.' )
 			
-			self.audio_bytes = base64.b64decode( self.encoded_audio, validate=True )
+			self.audio_bytes = base64.b64decode( encoded_audio, validate=True )
 			if self.audio_bytes.startswith( b'RIFF' ) and self.audio_bytes[ 8:12 ] == b'WAVE':
 				with wave.open( io.BytesIO( self.audio_bytes ), 'rb' ) as audio:
 					if not audio.getnframes( ):
 						raise ValueError( 'Empty WAV response.' )
-			elif (self.output_audio.mime_type or '').lower( ).split( ';' )[ 0 ] == 'audio/l16':
+			elif (output_audio.mime_type or '').lower( ).split( ';' )[ 0 ] == 'audio/l16':
 				self.pcm_bytes = self.audio_bytes
 				self.audio_bytes = self.to_wave_bytes( pcm_data=self.pcm_bytes )
 			else:
 				raise ValueError( 'Expected WAV or linear PCM audio.' )
 			
-			if self.audio_path is not None and str( self.audio_path ).strip( ):
-				self.audio_path = str( self.audio_path ).strip( )
-				
+			if self.audio_path is not None:
 				with open( self.audio_path, 'wb' ) as audio_file:
 					audio_file.write( self.audio_bytes )
 				
@@ -3222,9 +3202,72 @@ class TTS( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = 'create_speech( self, text: str, filepath: str, model: str, format: str, speed: float, voice: str, frequency: float, presense: float, max_tokens: int, instruct: str, temperature: float, top_p: float ) -> bytes | str | None'
+			exception.method = 'create_speech( self, **args ) -> Union[ bytes, str ]'
 			Logger( ).write( exception )
 			raise exception
+def execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -> None:
+	"""Execute a prepared audio request.
+
+	Purpose:
+		Upload audio, wait for processing and release the temporary file on exit.
+
+	Args:
+		provider (Union[Transcription, Translation]): Configured audio wrapper.
+
+	Returns:
+		None: Stores the response on the wrapper.
+
+	Raises:
+		Error: The provider or its request is invalid.
+	"""
+	try:
+		throw_if( 'provider', provider, (Transcription, Translation) )
+		provider.client = genai.Client( vertexai=False, api_key=provider.api_key, http_options=provider.http_options )
+		provider.uploaded_file = provider.client.files.upload( file=provider.file_path, config={ 'mime_type': provider.mime_type } )
+		try:
+			deadline = time.monotonic( ) + 120
+			while provider.uploaded_file.state == types.FileState.PROCESSING:
+				if time.monotonic( ) >= deadline:
+					raise TimeoutError( 'Audio processing timed out.' )
+				time.sleep( 2 )
+				provider.uploaded_file = provider.client.files.get( name=provider.uploaded_file.name )
+			if provider.uploaded_file.state != types.FileState.ACTIVE:
+				raise ValueError( 'Audio processing failed.' )
+			provider.file_uri = provider.uploaded_file.uri
+			throw_if( 'file_uri', provider.file_uri, str, identifier=True )
+			provider.uploaded_mime_type = provider.uploaded_file.mime_type or provider.mime_type
+
+			provider.request = { 'model': provider.model,
+				'input': [ { 'type': 'text', 'text': provider.prompt, },
+					{ 'type': 'audio', 'uri': provider.file_uri,
+						'mime_type': provider.uploaded_mime_type, }, ],
+				'response_format': { 'type': 'text', }, 'store': False, }
+			if provider.instructions:
+				provider.request[ 'system_instruction' ] = provider.instructions
+
+			if provider.generation_config:
+				provider.request[ 'generation_config' ] = (provider.generation_config)
+
+			provider.interaction = provider.client.interactions.create( **provider.request )
+			provider.response = provider.interaction
+			provider.content_response = provider.interaction
+		finally:
+			try:
+				provider.client.files.delete( name=provider.uploaded_file.name )
+			except Exception as cleanup_error:
+				exception = Error( cleanup_error )
+				exception.module = 'gemini'
+				exception.cause = type( provider ).__name__
+				exception.method = 'execute_audio_interaction( provider ) -> None [cleanup]'
+				Logger( ).write( exception )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'gemini'
+		exception.cause = type( provider ).__name__
+		exception.method = 'execute_audio_interaction( provider ) -> None'
+		Logger( ).write( exception )
+		raise exception
+
 
 class Transcription( Gemini ):
 	"""Gemini audio-transcription wrapper.
@@ -3245,6 +3288,12 @@ class Transcription( Gemini ):
 		interaction (Optional[Any]): Most recent Gemini Interaction.
 		response (Optional[Any]): Raw Interaction consumed by application token accounting.
 		generation_config (Dict[str, Any]): Interactions generation configuration.
+		end_time (float): Audio end in seconds.
+		file_uri (Optional[str]): URI of the active audio upload.
+		language (Optional[str]): Requested transcription language.
+		request (Dict[str, Any]): Prepared Interactions request.
+		start_time (float): Audio start in seconds.
+		uploaded_mime_type (Optional[str]): MIME type used in the audio request.
 	"""
 	
 	client: Optional[ genai.Client ]
@@ -3256,10 +3305,14 @@ class Transcription( Gemini ):
 	interaction: Optional[ Any ]
 	response: Optional[ Any ]
 	generation_config: Dict[ str, Any ]
+	end_time: float
+	file_uri: Optional[ str ]
+	language: Optional[ str ]
+	request: Dict[ str, Any ]
+	start_time: float
+	uploaded_mime_type: Optional[ str ]
 	
-	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8,
-		top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000,
-		instruct: str=None ) -> None:
+	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8, top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000, instruct: Optional[ str ]=None ) -> None:
 		"""Initialize the Transcription wrapper.
 
 		Purpose:
@@ -3268,14 +3321,14 @@ class Transcription( Gemini ):
 			not create a provider client or submit a request.
 
 		Args:
-			n (int): Candidate-count value retained for interface compatibility.
+			n (int): Candidate-count value retained for interface compatibility. Defaults to ``1``.
 			model (str): Default Gemini audio-understanding model.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Frequency penalty retained for interface compatibility.
-			presence (float): Presence penalty retained for interface compatibility.
-			max_tokens (int): Maximum output-token count.
-			instruct (str): Optional system instruction text.
+			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.8``.
+			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.9``.
+			frequency (float): Frequency penalty retained for interface compatibility. Defaults to ``0.0``.
+			presence (float): Presence penalty retained for interface compatibility. Defaults to ``0.0``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``10000``.
+			instruct (Optional[str]): Optional system instruction text. Defaults to ``None``.
 
 		Returns:
 			None: This method initializes object state through side effects.
@@ -3300,6 +3353,12 @@ class Transcription( Gemini ):
 		self.response = None
 		self.content_response = None
 		self.generation_config = { }
+		self.end_time = 0.0
+		self.file_uri = None
+		self.language = None
+		self.request = { }
+		self.start_time = 0.0
+		self.uploaded_mime_type = None
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -3342,7 +3401,7 @@ class Transcription( Gemini ):
 		return [ 'audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac',
 			'audio/ogg', 'audio/flac', 'audio/webm', ]
 	
-	def normalize_mime_type( self, path: str, mime_type: str=None ) -> str:
+	def normalize_mime_type( self, path: str, mime_type: Optional[ str ]=None ) -> str:
 		"""Normalize an audio MIME type.
 
 		Purpose:
@@ -3351,7 +3410,7 @@ class Transcription( Gemini ):
 
 		Args:
 			path (str): Local audio-file path.
-			mime_type (str): Optional explicit audio MIME type.
+			mime_type (Optional[str]): Optional explicit audio MIME type. Defaults to ``None``.
 
 		Returns:
 			str: Normalized audio MIME type.
@@ -3361,15 +3420,15 @@ class Transcription( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path )
+			throw_if( 'path', path, str, identifier=True )
 			self.file_path = path
 			self.mime_type = mime_type
-			self.file_suffix = Path( self.file_path ).suffix.lower( )
-			self.mime_types = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.mpeg': 'audio/mpeg',
+			file_suffix = Path( self.file_path ).suffix.lower( )
+			mime_types = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.mpeg': 'audio/mpeg',
 				'.mp4': 'audio/mp4', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg',
 				'.oga': 'audio/ogg', '.flac': 'audio/flac', '.webm': 'audio/webm' }
 			if self.mime_type is None or self.mime_type == '':
-				self.mime_type = self.mime_types.get( self.file_suffix )
+				self.mime_type = mime_types.get( file_suffix )
 			if self.mime_type not in self.mime_options:
 				raise ValueError( 'Unsupported audio MIME type.' )
 			return self.mime_type
@@ -3377,11 +3436,11 @@ class Transcription( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = ('normalize_mime_type( self, path: str, mime_type: str ) -> str')
+			exception.method = 'normalize_mime_type( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_prompt( self, language: str=None, start_time: float=0.0, end_time: float=0.0 ) -> str:
+	def build_prompt( self, language: Optional[ str ]=None, start_time: float=0.0, end_time: float=0.0 ) -> str:
 		"""Build the transcription prompt.
 
 		Purpose:
@@ -3389,9 +3448,9 @@ class Transcription( Gemini ):
 			time-range constraints without altering the source audio.
 
 		Args:
-			language (str): Optional spoken-language hint.
-			start_time (float): Optional starting timestamp in seconds.
-			end_time (float): Optional ending timestamp in seconds.
+			language (Optional[str]): Optional spoken-language hint. Defaults to ``None``.
+			start_time (float): Optional starting timestamp in seconds. Defaults to ``0.0``.
+			end_time (float): Optional ending timestamp in seconds. Defaults to ``0.0``.
 
 		Returns:
 			str: Complete transcription prompt.
@@ -3403,46 +3462,44 @@ class Transcription( Gemini ):
 			self.language = language
 			self.start_time = start_time
 			self.end_time = end_time
-			if any( type( value ) not in (float, int) or not math.isfinite( value ) or value < 0 for value in (start_time, end_time) ):
-				raise ValueError( 'Audio timestamps must be finite, nonnegative seconds.' )
+			throw_if( 'start_time', start_time, (int, float), minimum=0 )
+			throw_if( 'end_time', end_time, (int, float), minimum=0 )
 			if self.end_time and self.end_time <= self.start_time:
 				raise ValueError( 'Audio end time must follow start time.' )
-			self.prompt_parts: List[ str ] = [
+			prompt_parts: List[ str ] = [
 				'Transcribe the spoken content in this audio accurately.',
 				'Return only the transcript unless the supplied instructions require '
 				'additional formatting.', ]
 			
-			self.language_name = str( self.language or '' ).strip( )
+			language_name = str( self.language or '' ).strip( )
 			
-			if self.language_name and self.language_name.lower( ) != 'auto detect':
-				self.prompt_parts.append( f'The expected spoken language is '
-				                          f'{self.language_name}.' )
+			if language_name and language_name.lower( ) != 'auto detect':
+				prompt_parts.append( f'The expected spoken language is '
+				                          f'{language_name}.' )
 			
 			if self.start_time > 0.0 and self.end_time > self.start_time:
-				self.prompt_parts.append(
+				prompt_parts.append(
 					f'Transcribe only the segment from {self.start_time:.3f} seconds '
 					f'through {self.end_time:.3f} seconds.' )
 			
 			elif self.start_time > 0.0:
-				self.prompt_parts.append( f'Begin transcription at {self.start_time:.3f} '
+				prompt_parts.append( f'Begin transcription at {self.start_time:.3f} '
 				                          f'seconds.' )
 			
 			elif self.end_time > 0.0:
-				self.prompt_parts.append( f'Stop transcription at {self.end_time:.3f} seconds.' )
+				prompt_parts.append( f'Stop transcription at {self.end_time:.3f} seconds.' )
 			
-			self.prompt = '\n'.join( self.prompt_parts )
+			self.prompt = '\n'.join( prompt_parts )
 			return self.prompt
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = ('build_prompt( self, language: str, start_time: float, '
-			                    'end_time: float ) -> str')
+			exception.method = 'build_prompt( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None,
-		top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[str, Any]:
+	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]:
 		"""Build the transcription generation configuration.
 
 		Purpose:
@@ -3450,9 +3507,9 @@ class Transcription( Gemini ):
 			configuration.
 
 		Args:
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			max_tokens (int): Maximum output-token count.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -3464,29 +3521,17 @@ class Transcription( Gemini ):
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = { }
-			if self.temperature is not None:
-				self.generation_config[ 'temperature' ] = self.temperature
-			
-			if self.top_p is not None:
-				self.generation_config[ 'top_p' ] = self.top_p
-			
-			if self.max_tokens is not None and self.max_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = (self.max_tokens)
-			
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'build_generation_config( self, temperature: float, top_p: float, max_tokens: int ) -> Dict[str, Any]'
+			exception.method = 'build_generation_config( self, **args ) -> Dict[str, Any]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def transcribe( self, path: str, model: str='gemini-3.6-flash', language: str=None,
-		mime_type: str=None, temperature: float=None, top_p: float=None, frequency: float=None,
-		presence: float=None, max_tokens: int=None, start_time: float=0.0,
-		end_time: float=0.0, instruct: str=None ) -> str:
+	def transcribe( self, path: str, model: str='gemini-3.6-flash', language: Optional[ str ]=None, mime_type: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, start_time: float=0.0, end_time: float=0.0, instruct: Optional[ str ]=None ) -> str:
 		"""Transcribe audio through the Gemini Interactions API.
 
 		Purpose:
@@ -3495,17 +3540,17 @@ class Transcription( Gemini ):
 
 		Args:
 			path (str): Local audio-file path.
-			model (str): Gemini audio-understanding model.
-			language (str): Optional spoken-language hint.
-			mime_type (str): Optional explicit audio MIME type.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Frequency penalty retained for UI compatibility.
-			presence (float): Presence penalty retained for UI compatibility.
-			max_tokens (int): Maximum output-token count.
-			start_time (float): Optional starting timestamp in seconds.
-			end_time (float): Optional ending timestamp in seconds.
-			instruct (str): Optional system instruction text.
+			model (str): Gemini audio-understanding model. Defaults to ``'gemini-3.6-flash'``.
+			language (Optional[str]): Optional spoken-language hint. Defaults to ``None``.
+			mime_type (Optional[str]): Optional explicit audio MIME type. Defaults to ``None``.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Frequency penalty retained for UI compatibility. Defaults to ``None``.
+			presence (Optional[float]): Presence penalty retained for UI compatibility. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			start_time (float): Optional starting timestamp in seconds. Defaults to ``0.0``.
+			end_time (float): Optional ending timestamp in seconds. Defaults to ``0.0``.
+			instruct (Optional[str]): Optional system instruction text. Defaults to ``None``.
 
 		Returns:
 			str: Generated transcript.
@@ -3516,16 +3561,18 @@ class Transcription( Gemini ):
 			ValueError: Raised when required input is missing or the transcript is empty.
 		"""
 		try:
-			throw_if( 'path', path )
+			throw_if( 'path', path, str, identifier=True )
 			self.file_path = path
-			throw_if( 'model', model )
+			throw_if( 'model', model, str, identifier=True )
 			self.model = model
 			self.language = language
 			self.mime_type = mime_type
 			self.temperature = (temperature if temperature is not None else self.temperature)
 			self.top_p = top_p if top_p is not None else self.top_p
-			if frequency or presence:
-				raise ValueError( 'Audio interactions do not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
@@ -3539,57 +3586,20 @@ class Transcription( Gemini ):
 				end_time=self.end_time )
 			self.generation_config = self.build_generation_config( temperature=self.temperature,
 				top_p=self.top_p, max_tokens=self.max_tokens )
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			
-			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
-			self.uploaded_file = self.client.files.upload( file=self.file_path, config={ 'mime_type': self.mime_type } )
-			try:
-				deadline = time.monotonic( ) + 120
-				while self.uploaded_file.state == types.FileState.PROCESSING:
-					if time.monotonic( ) >= deadline:
-						raise TimeoutError( 'Audio processing timed out.' )
-					time.sleep( 2 )
-					self.uploaded_file = self.client.files.get( name=self.uploaded_file.name )
-				if self.uploaded_file.state != types.FileState.ACTIVE:
-					raise ValueError( 'Audio processing failed.' )
-				self.file_uri = self.uploaded_file.uri
-				throw_if( 'file_uri', self.file_uri )
-				self.uploaded_mime_type = self.uploaded_file.mime_type or self.mime_type
+			execute_audio_interaction( self )
+			self.transcript = str( self.interaction.output_text or '' ).strip( )
 
-				self.request: Dict[ str, Any ] = { 'model': self.model,
-					'input': [ { 'type': 'text', 'text': self.prompt, },
-						{ 'type': 'audio', 'uri': self.file_uri,
-							'mime_type': self.uploaded_mime_type, }, ],
-					'response_format': { 'type': 'text', }, 'store': False, }
-				if self.instructions is not None and str( self.instructions ).strip( ):
-					self.request[ 'system_instruction' ] = str( self.instructions ).strip( )
+			if not self.transcript:
+				raise ValueError( 'Gemini returned an empty transcription.' )
 
-				if self.generation_config:
-					self.request[ 'generation_config' ] = (self.generation_config)
-
-				self.interaction = self.client.interactions.create( **self.request )
-				self.response = self.interaction
-				self.content_response = self.interaction
-				self.transcript = str( self.interaction.output_text or '' ).strip( )
-
-				if not self.transcript:
-					raise ValueError( 'Gemini returned an empty transcription.' )
-
-				return self.transcript
-			finally:
-				try:
-					self.client.files.delete( name=self.uploaded_file.name )
-				except Exception as cleanup_error:
-					exception = Error( cleanup_error )
-					exception.module = 'gemini'
-					exception.cause = type( self ).__name__
-					exception.method = 'files.delete( name=self.uploaded_file.name )'
-					Logger( ).write( exception )
+			return self.transcript
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'transcribe( self, path: str, model: str, language: str, mime_type: str, temperature: float, top_p: float, frequency: float, presence: float, max_tokens: int, start_time: float, end_time: float, instruct: str ) -> str'
+			exception.method = 'transcribe( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -3614,6 +3624,11 @@ class Translation( Gemini ):
 		interaction (Optional[Any]): Most recent Gemini Interaction.
 		response (Optional[Any]): Raw Interaction consumed by application token accounting.
 		generation_config (Dict[str, Any]): Interactions generation configuration.
+		end_time (float): Audio end in seconds.
+		file_uri (Optional[str]): URI of the active audio upload.
+		request (Dict[str, Any]): Prepared Interactions request.
+		start_time (float): Audio start in seconds.
+		uploaded_mime_type (Optional[str]): MIME type used in the audio request.
 	"""
 	
 	client: Optional[ genai.Client ]
@@ -3627,10 +3642,13 @@ class Translation( Gemini ):
 	interaction: Optional[ Any ]
 	response: Optional[ Any ]
 	generation_config: Dict[ str, Any ]
+	end_time: float
+	file_uri: Optional[ str ]
+	request: Dict[ str, Any ]
+	start_time: float
+	uploaded_mime_type: Optional[ str ]
 	
-	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8,
-		top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000,
-		instruct: str=None ) -> None:
+	def __init__( self, n: int=1, model: str='gemini-3.6-flash', temperature: float=0.8, top_p: float=0.9, frequency: float=0.0, presence: float=0.0, max_tokens: int=10000, instruct: Optional[ str ]=None ) -> None:
 		"""Initialize the Translation wrapper.
 
 		Purpose:
@@ -3639,14 +3657,14 @@ class Translation( Gemini ):
 			assignment only.
 
 		Args:
-			n (int): Candidate-count value retained for interface compatibility.
+			n (int): Candidate-count value retained for interface compatibility. Defaults to ``1``.
 			model (str): Default Gemini audio-understanding model.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Frequency penalty retained for interface compatibility.
-			presence (float): Presence penalty retained for interface compatibility.
-			max_tokens (int): Maximum output-token count.
-			instruct (str): Optional system instruction text.
+			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.8``.
+			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.9``.
+			frequency (float): Frequency penalty retained for interface compatibility. Defaults to ``0.0``.
+			presence (float): Presence penalty retained for interface compatibility. Defaults to ``0.0``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``10000``.
+			instruct (Optional[str]): Optional system instruction text. Defaults to ``None``.
 
 		Returns:
 			None: This method initializes object state through side effects.
@@ -3673,6 +3691,11 @@ class Translation( Gemini ):
 		self.response = None
 		self.content_response = None
 		self.generation_config = { }
+		self.end_time = 0.0
+		self.file_uri = None
+		self.request = { }
+		self.start_time = 0.0
+		self.uploaded_mime_type = None
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -3714,7 +3737,7 @@ class Translation( Gemini ):
 		return [ 'audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac',
 			'audio/ogg', 'audio/flac', 'audio/webm', ]
 
-	def normalize_mime_type( self, path: str, mime_type: str=None ) -> str:
+	def normalize_mime_type( self, path: str, mime_type: Optional[ str ]=None ) -> str:
 		"""Normalize an audio MIME type.
 
 		Purpose:
@@ -3723,7 +3746,7 @@ class Translation( Gemini ):
 
 		Args:
 			path (str): Local audio-file path.
-			mime_type (str): Optional explicit audio MIME type.
+			mime_type (Optional[str]): Optional explicit audio MIME type. Defaults to ``None``.
 
 		Returns:
 			str: Normalized audio MIME type.
@@ -3733,15 +3756,15 @@ class Translation( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			throw_if( 'path', path )
+			throw_if( 'path', path, str, identifier=True )
 			self.file_path = path
 			self.mime_type = mime_type
-			self.file_suffix = Path( self.file_path ).suffix.lower( )
-			self.mime_types = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.mpeg': 'audio/mpeg',
+			file_suffix = Path( self.file_path ).suffix.lower( )
+			mime_types = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.mpeg': 'audio/mpeg',
 				'.mp4': 'audio/mp4', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg',
 				'.oga': 'audio/ogg', '.flac': 'audio/flac', '.webm': 'audio/webm' }
 			if self.mime_type is None or self.mime_type == '':
-				self.mime_type = self.mime_types.get( self.file_suffix )
+				self.mime_type = mime_types.get( file_suffix )
 			if self.mime_type not in self.mime_options:
 				raise ValueError( 'Unsupported audio MIME type.' )
 			return self.mime_type
@@ -3749,12 +3772,11 @@ class Translation( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = ('normalize_mime_type( self, path: str, mime_type: str ) -> str')
+			exception.method = 'normalize_mime_type( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_prompt( self, target_language: str, source_language: str=None,
-		start_time: float=0.0, end_time: float=0.0 ) -> str:
+	def build_prompt( self, target_language: str, source_language: Optional[ str ]=None, start_time: float=0.0, end_time: float=0.0 ) -> str:
 		"""Build the audio-translation prompt.
 
 		Purpose:
@@ -3763,9 +3785,9 @@ class Translation( Gemini ):
 
 		Args:
 			target_language (str): Requested translation target language.
-			source_language (str): Optional spoken source-language hint.
-			start_time (float): Optional starting timestamp in seconds.
-			end_time (float): Optional ending timestamp in seconds.
+			source_language (Optional[str]): Optional spoken source-language hint. Defaults to ``None``.
+			start_time (float): Optional starting timestamp in seconds. Defaults to ``0.0``.
+			end_time (float): Optional ending timestamp in seconds. Defaults to ``0.0``.
 
 		Returns:
 			str: Complete translation prompt.
@@ -3775,50 +3797,49 @@ class Translation( Gemini ):
 			ValueError: Raised when ``target_language`` is missing.
 		"""
 		try:
-			throw_if( 'target_language', target_language )
+			throw_if( 'target_language', target_language, str, identifier=True )
 			self.target_language = target_language
 			self.source_language = source_language
 			self.start_time = start_time
 			self.end_time = end_time
-			if any( type( value ) not in (float, int) or not math.isfinite( value ) or value < 0 for value in (start_time, end_time) ):
-				raise ValueError( 'Audio timestamps must be finite, nonnegative seconds.' )
+			throw_if( 'start_time', start_time, (int, float), minimum=0 )
+			throw_if( 'end_time', end_time, (int, float), minimum=0 )
 			if self.end_time and self.end_time <= self.start_time:
 				raise ValueError( 'Audio end time must follow start time.' )
-			self.prompt_parts: List[ str ] = [ f'Translate all spoken content in this audio into '
+			prompt_parts: List[ str ] = [ f'Translate all spoken content in this audio into '
 			                                   f'{self.target_language}.',
 				'Return only the translated text unless the supplied instructions require '
 				'additional formatting.',
 				'Preserve the original meaning, tone, names, numbers, and technical '
 				'terminology.', ]
 			
-			self.source_language_name = str( self.source_language or '' ).strip( )
-			if self.source_language_name and self.source_language_name.lower( ) != 'auto detect':
-				self.prompt_parts.append( f'The expected source language is '
-				                          f'{self.source_language_name}.' )
+			source_language_name = str( self.source_language or '' ).strip( )
+			if source_language_name and source_language_name.lower( ) != 'auto detect':
+				prompt_parts.append( f'The expected source language is '
+				                          f'{source_language_name}.' )
 			
 			if self.start_time > 0.0 and self.end_time > self.start_time:
-				self.prompt_parts.append(
+				prompt_parts.append(
 					f'Translate only the segment from {self.start_time:.3f} seconds '
 					f'through {self.end_time:.3f} seconds.' )
 			
 			elif self.start_time > 0.0:
-				self.prompt_parts.append( f'Begin translation at {self.start_time:.3f} seconds.' )
+				prompt_parts.append( f'Begin translation at {self.start_time:.3f} seconds.' )
 			
 			elif self.end_time > 0.0:
-				self.prompt_parts.append( f'Stop translation at {self.end_time:.3f} seconds.' )
+				prompt_parts.append( f'Stop translation at {self.end_time:.3f} seconds.' )
 			
-			self.prompt = '\n'.join( self.prompt_parts )
+			self.prompt = '\n'.join( prompt_parts )
 			return self.prompt
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'build_prompt( self, target_language: str, source_language: str, start_time: float, end_time: float ) -> str'
+			exception.method = 'build_prompt( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None,
-		top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]:
 		"""Build the translation generation configuration.
 
 		Purpose:
@@ -3826,9 +3847,9 @@ class Translation( Gemini ):
 			configuration.
 
 		Args:
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			max_tokens (int): Maximum output-token count.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -3840,30 +3861,17 @@ class Translation( Gemini ):
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = { }
-			if self.temperature is not None:
-				self.generation_config[ 'temperature' ] = self.temperature
-			
-			if self.top_p is not None:
-				self.generation_config[ 'top_p' ] = self.top_p
-			
-			if self.max_tokens is not None and self.max_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = (self.max_tokens)
-			
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = ('build_generation_config( self, temperature: float, top_p: float, '
-			                    'max_tokens: int ) -> Dict[ str, Any ]')
+			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def translate( self, path: str, target_language: str, model: str='gemini-3.6-flash',
-		source_language: str=None, mime_type: str=None, temperature: float=None, top_p: float=None,
-		frequency: float=None, presence: float=None, max_tokens: int=None, start_time: float=0.0,
-		end_time: float=0.0, instruct: str=None ) -> str:
+	def translate( self, path: str, target_language: str, model: str='gemini-3.6-flash', source_language: Optional[ str ]=None, mime_type: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, start_time: float=0.0, end_time: float=0.0, instruct: Optional[ str ]=None ) -> str:
 		"""Translate audio through the Gemini Interactions API.
 
 		Purpose:
@@ -3873,17 +3881,17 @@ class Translation( Gemini ):
 		Args:
 			path (str): Local audio-file path.
 			target_language (str): Requested translation target language.
-			model (str): Gemini audio-understanding model.
-			source_language (str): Optional spoken source-language hint.
-			mime_type (str): Optional explicit audio MIME type.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-p sampling value.
-			frequency (float): Frequency penalty retained for UI compatibility.
-			presence (float): Presence penalty retained for UI compatibility.
-			max_tokens (int): Maximum output-token count.
-			start_time (float): Optional starting timestamp in seconds.
-			end_time (float): Optional ending timestamp in seconds.
-			instruct (str): Optional system instruction text.
+			model (str): Gemini audio-understanding model. Defaults to ``'gemini-3.6-flash'``.
+			source_language (Optional[str]): Optional spoken source-language hint. Defaults to ``None``.
+			mime_type (Optional[str]): Optional explicit audio MIME type. Defaults to ``None``.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
+			frequency (Optional[float]): Frequency penalty retained for UI compatibility. Defaults to ``None``.
+			presence (Optional[float]): Presence penalty retained for UI compatibility. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			start_time (float): Optional starting timestamp in seconds. Defaults to ``0.0``.
+			end_time (float): Optional ending timestamp in seconds. Defaults to ``0.0``.
+			instruct (Optional[str]): Optional system instruction text. Defaults to ``None``.
 
 		Returns:
 			str: Generated target-language translation.
@@ -3894,18 +3902,20 @@ class Translation( Gemini ):
 			ValueError: Raised when required input is missing or the translation is empty.
 		"""
 		try:
-			throw_if( 'path', path )
-			throw_if( 'target_language', target_language )
+			throw_if( 'path', path, str, identifier=True )
+			throw_if( 'target_language', target_language, str, identifier=True )
 			self.file_path = path
 			self.target_language = target_language
-			throw_if( 'model', model )
+			throw_if( 'model', model, str, identifier=True )
 			self.model = model
 			self.source_language = source_language
 			self.mime_type = mime_type
 			self.temperature = (temperature if temperature is not None else self.temperature)
 			self.top_p = top_p if top_p is not None else self.top_p
-			if frequency or presence:
-				raise ValueError( 'Audio interactions do not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
@@ -3920,56 +3930,18 @@ class Translation( Gemini ):
 				end_time=self.end_time )
 			self.generation_config = self.build_generation_config( temperature=self.temperature,
 				top_p=self.top_p, max_tokens=self.max_tokens )
-			throw_if( 'api_key', self.api_key )
-			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
-			self.uploaded_file = self.client.files.upload( file=self.file_path, config={ 'mime_type': self.mime_type } )
-			try:
-				deadline = time.monotonic( ) + 120
-				while self.uploaded_file.state == types.FileState.PROCESSING:
-					if time.monotonic( ) >= deadline:
-						raise TimeoutError( 'Audio processing timed out.' )
-					time.sleep( 2 )
-					self.uploaded_file = self.client.files.get( name=self.uploaded_file.name )
-				if self.uploaded_file.state != types.FileState.ACTIVE:
-					raise ValueError( 'Audio processing failed.' )
-				self.file_uri = self.uploaded_file.uri
-				throw_if( 'file_uri', self.file_uri )
-				self.uploaded_mime_type = self.uploaded_file.mime_type or self.mime_type
+			throw_if( 'api_key', self.api_key, str, identifier=True )
+			execute_audio_interaction( self )
+			self.translation = str( self.interaction.output_text or '' ).strip( )
+			if not self.translation:
+				raise ValueError( 'Gemini returned an empty audio translation.' )
 
-				self.request: Dict[ str, Any ] = { 'model': self.model,
-					'input': [ { 'type': 'text', 'text': self.prompt, },
-						{ 'type': 'audio', 'uri': self.file_uri,
-							'mime_type': self.uploaded_mime_type, }, ],
-					'response_format': { 'type': 'text', }, 'store': False, }
-
-				if self.instructions is not None and str( self.instructions ).strip( ):
-					self.request[ 'system_instruction' ] = str( self.instructions ).strip( )
-
-				if self.generation_config:
-					self.request[ 'generation_config' ] = (self.generation_config)
-
-				self.interaction = self.client.interactions.create( **self.request )
-				self.response = self.interaction
-				self.content_response = self.interaction
-				self.translation = str( self.interaction.output_text or '' ).strip( )
-				if not self.translation:
-					raise ValueError( 'Gemini returned an empty audio translation.' )
-
-				return self.translation
-			finally:
-				try:
-					self.client.files.delete( name=self.uploaded_file.name )
-				except Exception as cleanup_error:
-					exception = Error( cleanup_error )
-					exception.module = 'gemini'
-					exception.cause = type( self ).__name__
-					exception.method = 'files.delete( name=self.uploaded_file.name )'
-					Logger( ).write( exception )
+			return self.translation
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'translate( self, path: str, target_language: str, model: str, source_language: str, mime_type: str, temperature: float, top_p: float, frequency: float, presence: float, max_tokens: int, start_time: float, end_time: float, instruct: str ) -> str'
+			exception.method = 'translate( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -3999,6 +3971,18 @@ class Files( Gemini ):
 		use_vertex (bool): Compatibility flag retained for application configuration.
 		collections (Dict[str, str]): Compatibility collection mapping.
 		documents (Dict[str, str]): Compatibility document mapping.
+		bucket (Optional[storage.Bucket]): Selected Cloud Storage bucket.
+		contents (Optional[List[Dict[str, Any]]]): Document input blocks.
+		files (List[str]): Names returned by the last file listing.
+		generation_config (Dict[str, Any]): Validated generation settings.
+		grounding_sources (List[Dict[str, Any]]): Grounding records in response order.
+		http_options (HttpOptions): Client API version settings.
+		media_resolution (Optional[str]): Selected media resolution.
+		output_text (str): Latest generated text.
+		prefix (Optional[str]): Prefix for listing stored objects.
+		request (Dict[str, Any]): Prepared Interactions request.
+		tool_type (Optional[str]): Selected grounding tool.
+		upload_config (Optional[types.UploadFileConfig]): Display settings for uploads.
 	"""
 
 	client: Optional[ genai.Client ]
@@ -4018,6 +4002,18 @@ class Files( Gemini ):
 	use_vertex: bool
 	collections: Dict[ str, str ]
 	documents: Dict[ str, str ]
+	bucket: Optional[ storage.Bucket ]
+	contents: Optional[ List[ Dict[ str, Any ] ] ]
+	files: List[ str ]
+	generation_config: Dict[ str, Any ]
+	grounding_sources: List[ Dict[ str, Any ] ]
+	http_options: HttpOptions
+	media_resolution: Optional[ str ]
+	output_text: str
+	prefix: Optional[ str ]
+	request: Dict[ str, Any ]
+	tool_type: Optional[ str ]
+	upload_config: Optional[ types.UploadFileConfig ]
 
 	def __init__( self, model: str='gemini-3.6-flash' ) -> None:
 		"""Initialize the Files wrapper.
@@ -4058,6 +4054,13 @@ class Files( Gemini ):
 		self.generation_config = { }
 		self.tool_config = [ ]
 		self.grounding_sources = [ ]
+		self.bucket = None
+		self.media_resolution = None
+		self.output_text = ''
+		self.prefix = None
+		self.request = { }
+		self.tool_type = None
+		self.upload_config = None
 
 	@property
 	def file_options( self ) -> List[ str ]:
@@ -4170,7 +4173,7 @@ class Files( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			self.client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=self.http_options )
@@ -4201,15 +4204,15 @@ class Files( Gemini ):
 		try:
 			import mimetypes
 
-			throw_if( 'filepath', filepath )
+			throw_if( 'filepath', filepath, str, identifier=True )
 			self.file_path = filepath
 			self.mime_type = mimetypes.guess_type( self.file_path )[ 0 ]
 
 			if self.mime_type:
 				return self.mime_type
 
-			self.suffix = Path( self.file_path ).suffix.lower( )
-			self.mime_types = {
+			suffix = Path( self.file_path ).suffix.lower( )
+			mime_types = {
 				'.pdf': 'application/pdf',
 				'.txt': 'text/plain',
 				'.md': 'text/markdown',
@@ -4221,18 +4224,17 @@ class Files( Gemini ):
 				'.jpeg': 'image/jpeg',
 				'.webp': 'image/webp',
 			}
-			return self.mime_types.get(
-				self.suffix, 'application/octet-stream' )
+			return mime_types.get(
+				suffix, 'application/octet-stream' )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'normalize_mime_type( self, filepath: str ) -> str')
+			exception.method = 'normalize_mime_type( self, filepath: str ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def upload( self, filepath: str, name: str=None ) -> File:
+	def upload( self, filepath: str, name: Optional[ str ]=None ) -> File:
 		"""Upload a local file through the Gemini Files API.
 
 		Purpose:
@@ -4240,7 +4242,7 @@ class Files( Gemini ):
 
 		Args:
 			filepath (str): Local file path.
-			name (str): Optional display name.
+			name (Optional[str]): Optional display name. Defaults to ``None``.
 
 		Returns:
 			File: Uploaded Gemini file resource.
@@ -4249,16 +4251,14 @@ class Files( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			throw_if( 'filepath', filepath )
+			throw_if( 'filepath', filepath, str, identifier=True )
 			self.file_path = filepath
 			self.display_name = name
-			self.client = self.create_client( )
 			self.upload_config = None
-
-			if self.display_name is not None and str(
-					self.display_name ).strip( ):
-				self.upload_config = types.UploadFileConfig(
-					display_name=str( self.display_name ).strip( ) )
+			if self.display_name is not None:
+				throw_if( 'name', self.display_name, str )
+				self.upload_config = types.UploadFileConfig( display_name=self.display_name )
+			self.client = self.create_client( )
 
 			if self.upload_config is None:
 				self.response = self.client.files.upload(
@@ -4273,8 +4273,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'upload( self, filepath: str, name: str ) -> File')
+			exception.method = 'upload( self, **args ) -> File'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4303,11 +4302,7 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def list( self, model: str='gemini-3.6-flash', top_p: float=0.8, top_k: int=50,
-		temperature: float=0.5, frequency: float=0.0, presence: float=0.0, max_tokens: int=8192,
-		tool_choice: str='auto', stops: List[ str ]=None, tools: List[ str ]=None,
-		domains: List[ str ]=None, modalities: List[ str ]=None,
-		media_resolution: str='media_resolution_medium' ) -> List[ str ]:
+	def list( self, model: str='gemini-3.6-flash', top_p: float=0.8, top_k: int=50, temperature: float=0.5, frequency: float=0.0, presence: float=0.0, max_tokens: int=8192, tool_choice: str='auto', stops: Optional[ List[ str ] ]=None, tools: Optional[ List[ str ] ]=None, domains: Optional[ List[ str ] ]=None, modalities: Optional[ List[ str ] ]=None, media_resolution: str='media_resolution_medium' ) -> List[ str ]:
 		"""List configured Google Cloud Storage document objects.
 
 		Purpose:
@@ -4318,19 +4313,19 @@ class Files( Gemini ):
 			operation.
 
 		Args:
-			model (str): Model value retained by the wrapper.
-			top_p (float): Top-P value retained by the wrapper.
-			top_k (int): Top-K value retained by the wrapper.
-			temperature (float): Temperature value retained by the wrapper.
-			frequency (float): Frequency-penalty value retained by the wrapper.
-			presence (float): Presence-penalty value retained by the wrapper.
-			max_tokens (int): Maximum-token value retained by the wrapper.
-			tool_choice (str): Tool-choice value retained by the wrapper.
-			stops (List[str]): Stop sequences retained by the wrapper.
-			tools (List[str]): Tool identifiers retained by the wrapper.
-			domains (List[str]): Domain values retained by the wrapper.
-			modalities (List[str]): Response modalities retained by the wrapper.
-			media_resolution (str): Media-resolution value retained by the wrapper.
+			model (str): Model value retained by the wrapper. Defaults to ``'gemini-3.6-flash'``.
+			top_p (float): Top-P value retained by the wrapper. Defaults to ``0.8``.
+			top_k (int): Top-K value retained by the wrapper. Defaults to ``50``.
+			temperature (float): Temperature value retained by the wrapper. Defaults to ``0.5``.
+			frequency (float): Frequency-penalty value retained by the wrapper. Defaults to ``0.0``.
+			presence (float): Presence-penalty value retained by the wrapper. Defaults to ``0.0``.
+			max_tokens (int): Maximum-token value retained by the wrapper. Defaults to ``8192``.
+			tool_choice (str): Tool-choice value retained by the wrapper. Defaults to ``'auto'``.
+			stops (Optional[List[str]]): Stop sequences retained by the wrapper. Defaults to ``None``.
+			tools (Optional[List[str]]): Tool identifiers retained by the wrapper. Defaults to ``None``.
+			domains (Optional[List[str]]): Domain values retained by the wrapper. Defaults to ``None``.
+			modalities (Optional[List[str]]): Response modalities retained by the wrapper. Defaults to ``None``.
+			media_resolution (str): Media-resolution value retained by the wrapper. Defaults to ``'media_resolution_medium'``.
 
 		Returns:
 			List[str]: Object names under the configured regulations prefix.
@@ -4377,13 +4372,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'list( self, model: str, top_p: float, top_k: int, '
-				'temperature: float, frequency: float, presence: float, '
-				'max_tokens: int, tool_choice: str, stops: List[ str ], '
-				'tools: List[ str ], domains: List[ str ], '
-				'modalities: List[ str ], media_resolution: str ) '
-				'-> List[ str ]')
+			exception.method = 'list( self, **args ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4404,7 +4393,7 @@ class Files( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'file_id', file_id )
+			throw_if( 'file_id', file_id, str, pattern=r'files/[A-Za-z0-9_-]+' )
 			self.file_id = file_id
 			self.client = self.create_client( )
 			self.response = self.client.files.get(
@@ -4414,23 +4403,21 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'retrieve( self, file_id: str ) -> File')
+			exception.method = 'retrieve( self, file_id: str ) -> File'
 			Logger( ).write( exception )
 			raise exception
 
-	def build_generation_config( self, temperature: float=None, top_p: float=None,
-		max_tokens: int=None, stops: List[ str ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None ) -> Dict[ str, Any ]:
 		"""Build an Interactions generation configuration.
 
 		Purpose:
 			Include only supported sampling, token and stop settings in document requests.
 
 		Args:
-			temperature (float): Sampling temperature.
-			top_p (float): Top-P sampling value.
-			max_tokens (int): Maximum output-token count.
-			stops (List[str]): Stop sequences.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-P sampling value. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
@@ -4439,31 +4426,8 @@ class Files( Gemini ):
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			if stops is not None and not isinstance( stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
 			self.stops = stops if stops is not None else [ ]
-			self.generation_config = { }
-
-			if self.temperature is not None:
-				self.generation_config[ 'temperature' ] = self.temperature
-
-			if self.top_p is not None:
-				self.generation_config[ 'top_p' ] = self.top_p
-
-			if self.max_tokens is not None and self.max_tokens > 0:
-				self.generation_config[ 'max_output_tokens' ] = (
-					self.max_tokens)
-
-			self.stop_sequences = [
-				str( item ).strip( )
-				for item in self.stops
-				if item is not None and str( item ).strip( )
-			]
-
-			if self.stop_sequences:
-				self.generation_config[ 'stop_sequences' ] = (
-					self.stop_sequences)
-
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
 			exception = Error( e )
@@ -4489,7 +4453,7 @@ class Files( Gemini ):
 			Error: Raised when validation or file encoding fails.
 		"""
 		try:
-			throw_if( 'filepath', filepath )
+			throw_if( 'filepath', filepath, str, identifier=True )
 			self.file_path = filepath
 			self.mime_type = self.normalize_mime_type(
 				self.file_path )
@@ -4516,23 +4480,19 @@ class Files( Gemini ):
 				raise ValueError( f'Unsupported inline document: {self.mime_type}' )
 			if path.stat( ).st_size > 50_000_000:
 				raise ValueError( 'File exceeds the inline limit. Use the Files API.' )
-			self.file_bytes = path.read_bytes( )
-			throw_if( 'file_bytes', self.file_bytes )
-			self.file_data = base64.b64encode( self.file_bytes ).decode( 'utf-8' )
-			return { 'type': kind, 'data': self.file_data, 'mime_type': self.mime_type }
+			file_bytes = path.read_bytes( )
+			throw_if( 'file_bytes', file_bytes )
+			file_data = base64.b64encode( file_bytes ).decode( 'utf-8' )
+			return { 'type': kind, 'data': file_data, 'mime_type': self.mime_type }
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'build_document_block( self, filepath: str ) '
-				'-> Dict[ str, Any ]')
+			exception.method = 'build_document_block( self, filepath: str ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_document_interaction( self, prompt: str, filepaths: List[ str ], model: str,
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_document_interaction( self, prompt: str, filepaths: List[ str ], model: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Execute a document Interaction.
 
 		Purpose:
@@ -4542,13 +4502,13 @@ class Files( Gemini ):
 			prompt (str): Document instruction or question.
 			filepaths (List[str]): Local document paths.
 			model (str): Gemini model identifier.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-P sampling value.
-			frequency (float): Compatibility frequency-penalty value.
-			presence (float): Compatibility presence-penalty value.
-			max_tokens (int): Maximum output-token count.
-			stops (List[str]): Stop sequences.
-			instruct (str): Optional system instruction.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-P sampling value. Defaults to ``None``.
+			frequency (Optional[float]): Compatibility frequency-penalty value. Defaults to ``None``.
+			presence (Optional[float]): Compatibility presence-penalty value. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
+			instruct (Optional[str]): Optional system instruction. Defaults to ``None``.
 
 		Returns:
 			str: Generated document response.
@@ -4557,23 +4517,21 @@ class Files( Gemini ):
 			Error: Raised when validation, request construction, or execution fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'filepaths', filepaths )
-			throw_if( 'model', model )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'filepaths', filepaths, list )
+			throw_if( 'model', model, str, identifier=True )
 			self.prompt = prompt
-			if not isinstance( filepaths, list ):
-				raise TypeError( 'Expected a list of file paths.' )
 			self.file_paths = filepaths
 			self.model = model
-			if frequency or presence:
-				raise ValueError( 'Interactions does not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
-			if stops is not None and not isinstance( stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
 			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 			self.contents = [
@@ -4599,14 +4557,11 @@ class Files( Gemini ):
 				'store': False,
 			}
 
-			if self.instructions is not None and str(
-					self.instructions ).strip( ):
-				self.request[ 'system_instruction' ] = str(
-					self.instructions ).strip( )
+			if self.instructions:
+				self.request[ 'system_instruction' ] = self.instructions
 
 			if self.generation_config:
-				self.request[ 'generation_config' ] = (
-					self.generation_config)
+				self.request[ 'generation_config' ] = self.generation_config
 
 			self.interaction = self.client.interactions.create(
 				**self.request )
@@ -4621,17 +4576,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'execute_document_interaction( self, prompt: str, '
-				'filepaths: List[ str ], model: str, temperature: float, '
-				'top_p: float, frequency: float, presence: float, '
-				'max_tokens: int, stops: List[ str ], instruct: str ) -> str')
+			exception.method = 'execute_document_interaction( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def summarize( self, prompt: str, filepath: str, model: str='gemini-3.6-flash',
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def summarize( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Summarize a local document through Interactions.
 
 		Purpose:
@@ -4641,13 +4590,13 @@ class Files( Gemini ):
 			prompt (str): Question or instruction for the model.
 			filepath (str): Local document path.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.6-flash'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4656,8 +4605,8 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'filepath', filepath )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'filepath', filepath, str, identifier=True )
 			self.file_path = filepath
 			return self.execute_document_interaction(
 				prompt=prompt,
@@ -4674,17 +4623,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'summarize( self, prompt: str, filepath: str, model: str, '
-				'temperature: float, top_p: float, frequency: float, '
-				'presence: float, max_tokens: int, stops: List[ str ], '
-				'instruct: str ) -> str')
+			exception.method = 'summarize( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def search( self, prompt: str, filepath: str, model: str='gemini-3.6-flash',
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Answer a question about a local document through Interactions.
 
 		Purpose:
@@ -4694,13 +4637,13 @@ class Files( Gemini ):
 			prompt (str): Question or instruction for the model.
 			filepath (str): Local document path.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.6-flash'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4709,8 +4652,8 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'filepath', filepath )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'filepath', filepath, str, identifier=True )
 			self.file_path = filepath
 			return self.execute_document_interaction(
 				prompt=prompt,
@@ -4727,17 +4670,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'search( self, prompt: str, filepath: str, model: str, '
-				'temperature: float, top_p: float, frequency: float, '
-				'presence: float, max_tokens: int, stops: List[ str ], '
-				'instruct: str ) -> str')
+			exception.method = 'search( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def survey( self, prompt: str, filepaths: List[ str ], model: str='gemini-3.6-flash',
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None ) -> str:
+	def survey( self, prompt: str, filepaths: List[ str ], model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None ) -> str:
 		"""Analyze multiple local documents through Interactions.
 
 		Purpose:
@@ -4747,12 +4684,12 @@ class Files( Gemini ):
 			prompt (str): Question or instruction for the model.
 			filepaths (List[str]): Nonempty list of local document paths.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.6-flash'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4761,8 +4698,8 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'filepaths', filepaths )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'filepaths', filepaths, list )
 			return self.execute_document_interaction(
 				prompt=prompt,
 				filepaths=filepaths,
@@ -4778,17 +4715,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'survey( self, prompt: str, filepaths: List[ str ], '
-				'model: str, temperature: float, top_p: float, '
-				'frequency: float, presence: float, max_tokens: int, '
-				'stops: List[ str ] ) -> str')
+			exception.method = 'survey( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str,
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Execute a Google Search or Google Maps Interaction.
 
 		Purpose:
@@ -4798,13 +4729,13 @@ class Files( Gemini ):
 			prompt (str): Question or instruction for the model.
 			model (str): Gemini model identifier.
 			tool_type (str): Google Search or Google Maps tool identifier.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4813,21 +4744,21 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'model', model )
-			throw_if( 'tool_type', tool_type )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'model', model, str, identifier=True )
+			throw_if( 'tool_type', tool_type, str, identifier=True )
 			self.prompt = prompt
 			self.model = model
 			self.tool_type = tool_type
-			if frequency or presence:
-				raise ValueError( 'Interactions does not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
-			if stops is not None and not isinstance( stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
 			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 
@@ -4850,14 +4781,11 @@ class Files( Gemini ):
 				'store': False,
 			}
 
-			if self.instructions is not None and str(
-					self.instructions ).strip( ):
-				self.request[ 'system_instruction' ] = str(
-					self.instructions ).strip( )
+			if self.instructions:
+				self.request[ 'system_instruction' ] = self.instructions
 
 			if self.generation_config:
-				self.request[ 'generation_config' ] = (
-					self.generation_config)
+				self.request[ 'generation_config' ] = self.generation_config
 
 			self.interaction = self.client.interactions.create(
 				**self.request )
@@ -4872,17 +4800,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'execute_grounded_interaction( self, prompt: str, model: str, '
-				'tool_type: str, temperature: float, top_p: float, '
-				'frequency: float, presence: float, max_tokens: int, '
-				'stops: List[ str ], instruct: str ) -> str')
+			exception.method = 'execute_grounded_interaction( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def web_search( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None,
-		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
-		stops: List[ str ]=None, instruct: str=None ) -> str:
+	def web_search( self, prompt: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Generate a Google Search-grounded response.
 
 		Purpose:
@@ -4891,13 +4813,13 @@ class Files( Gemini ):
 		Args:
 			prompt (str): Question or instruction for the model.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.6-flash'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4906,7 +4828,7 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -4922,17 +4844,11 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'web_search( self, prompt: str, model: str, '
-				'temperature: float, top_p: float, frequency: float, '
-				'presence: float, max_tokens: int, stops: List[ str ], '
-				'instruct: str ) -> str')
+			exception.method = 'web_search( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: float=None,
-		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
-		stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Generate a Google Maps-grounded response.
 
 		Purpose:
@@ -4941,13 +4857,13 @@ class Files( Gemini ):
 		Args:
 			prompt (str): Question or instruction for the model.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.6-flash'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -4956,7 +4872,7 @@ class Files( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -4972,11 +4888,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'search_maps( self, prompt: str, model: str, '
-				'temperature: float, top_p: float, frequency: float, '
-				'presence: float, max_tokens: int, stops: List[ str ], '
-				'instruct: str ) -> str')
+			exception.method = 'search_maps( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4996,7 +4908,7 @@ class Files( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'file_id', file_id )
+			throw_if( 'file_id', file_id, str, pattern=r'files/[A-Za-z0-9_-]+' )
 			self.file_id = file_id
 			self.client = self.create_client( )
 			self.response = self.client.files.delete(
@@ -5006,8 +4918,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = (
-				'delete( self, file_id: str ) -> bool')
+			exception.method = 'delete( self, file_id: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5030,6 +4941,7 @@ class FileSearch( Gemini ):
 		file_path (Optional[str]): Local document being indexed.
 		display_name (Optional[str]): Source filename displayed in retrieval results.
 		operation (Optional[types.UploadToFileSearchStoreOperation]): Current indexing operation.
+		force (bool): Explicit deletion flag for the store.
 	"""
 
 	client: Optional[ genai.Client ]
@@ -5041,6 +4953,7 @@ class FileSearch( Gemini ):
 	file_path: Optional[ str ]
 	display_name: Optional[ str ]
 	operation: Optional[ types.UploadToFileSearchStoreOperation ]
+	force: bool
 
 	def __init__( self ) -> None:
 		"""Initialize the File Search Store wrapper.
@@ -5062,6 +4975,7 @@ class FileSearch( Gemini ):
 		self.file_path = None
 		self.display_name = None
 		self.operation = None
+		self.force = False
 
 	def create_client( self ) -> genai.Client:
 		"""Create the Google Gen AI client.
@@ -5076,7 +4990,7 @@ class FileSearch( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			throw_if( 'api_key', self.api_key )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			return self.client
 		except Exception as e:
@@ -5107,26 +5021,25 @@ class FileSearch( Gemini ):
 
 			for store in self.stores:
 				self.display_name = store.display_name
-				self.resource_name = store.name
+				resource_name = store.name
 
-				if not self.resource_name:
+				if not resource_name:
 					continue
 
-				self.label = (
+				label = (
 					str( self.display_name ).strip( )
 					if self.display_name
-					else str( self.resource_name ).strip( ))
-				if self.label in self.collections:
-					self.label = f'{self.label} ({self.resource_name})'
-				self.collections[ self.label ] = self.resource_name
+					else str( resource_name ).strip( ))
+				if label in self.collections:
+					label = f'{label} ({resource_name})'
+				self.collections[ label ] = resource_name
 
 			return self.collections
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = (
-				'refresh_collections( self ) -> Dict[ str, str ]')
+			exception.method = 'refresh_collections( self ) -> Dict[ str, str ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5146,7 +5059,7 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or creation fails.
 		"""
 		try:
-			throw_if( 'name', name )
+			throw_if( 'name', name, str, identifier=True )
 			self.store_name = name
 			self.client = self.create_client( )
 			self.response = self.client.file_search_stores.create(
@@ -5157,8 +5070,7 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = (
-				'create( self, name: str ) -> FileSearchStore')
+			exception.method = 'create( self, name: str ) -> FileSearchStore'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5178,7 +5090,7 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'store_id', store_id )
+			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
 			self.store_id = store_id
 			self.client = self.create_client( )
 			self.response = self.client.file_search_stores.get(
@@ -5188,8 +5100,7 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = (
-				'retrieve( self, store_id: str ) -> FileSearchStore')
+			exception.method = 'retrieve( self, store_id: str ) -> FileSearchStore'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5212,12 +5123,11 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = (
-				'list( self ) -> List[ FileSearchStore ]')
+			exception.method = 'list( self ) -> List[ FileSearchStore ]'
 			Logger( ).write( exception )
 			raise exception
 
-	def upload( self, path: str, store_id: str, name: str = "" ) -> str:
+	def upload( self, path: str, store_id: str, name: str="" ) -> str:
 		"""Index a local document in the selected store.
 
 		Purpose:
@@ -5235,12 +5145,11 @@ class FileSearch( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'path', path )
-			throw_if( 'store_id', store_id )
+			throw_if( 'path', path, str, identifier=True )
+			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
 			if not Path( path ).is_file( ):
 				raise ValueError( 'Select a local file.' )
-			if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store_id ):
-				raise ValueError( 'Expected a File Search Store resource name.' )
+
 			if not isinstance( name, str ):
 				raise TypeError( 'Expected a display name.' )
 			self.file_path = path
@@ -5265,7 +5174,7 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = 'upload( self, path: str, store_id: str, name: str = "" ) -> str'
+			exception.method = 'upload( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -5277,7 +5186,7 @@ class FileSearch( Gemini ):
 
 		Args:
 			store_id (str): File Search Store resource name.
-			force (bool): Whether to delete contained documents.
+			force (bool): Whether to delete contained documents. Defaults to ``True``.
 
 		Returns:
 			bool: True after successful deletion.
@@ -5286,10 +5195,9 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'store_id', store_id )
+			throw_if( 'store_id', store_id, str, pattern=r'fileSearchStores/[A-Za-z0-9_-]+' )
 			self.store_id = store_id
-			if type( force ) is not bool:
-				raise TypeError( 'force must be Boolean.' )
+			throw_if( 'force', force, bool )
 			self.force = force
 			self.client = self.create_client( )
 			self.client.file_search_stores.delete(
@@ -5301,8 +5209,7 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = (
-				'delete( self, store_id: str, force: bool ) -> bool')
+			exception.method = 'delete( self, **args ) -> bool'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5327,6 +5234,13 @@ class CloudBuckets( Gemini ):
 		interaction (Optional[Any]): Most recent Gemini Interaction.
 		collections (Dict[str, str]): Named bucket and prefix mappings.
 		documents (Dict[str, str]): Named document mappings.
+		blob (Optional[Blob]): Selected storage object.
+		blobs (List[Blob]): Listed storage objects.
+		genai_client (Optional[genai.Client]): Client for grounded requests.
+		generation_config (Dict[str, Any]): Validated generation settings.
+		output_text (str): Latest generated text.
+		request (Dict[str, Any]): Prepared Interactions request.
+		tool_type (Optional[str]): Selected grounding tool.
 	"""
 
 	project_id: Optional[ str ]
@@ -5341,6 +5255,13 @@ class CloudBuckets( Gemini ):
 	interaction: Optional[ Any ]
 	collections: Dict[ str, str ]
 	documents: Dict[ str, str ]
+	blob: Optional[ Blob ]
+	blobs: List[ Blob ]
+	genai_client: Optional[ genai.Client ]
+	generation_config: Dict[ str, Any ]
+	output_text: str
+	request: Dict[ str, Any ]
+	tool_type: Optional[ str ]
 
 	def __init__( self ) -> None:
 		"""Initialize the Google Cloud Storage wrapper.
@@ -5376,6 +5297,13 @@ class CloudBuckets( Gemini ):
 			'Authority.csv': 'file-Qi2rw2QsdxKBX1iiaQxY3m',
 			'Outlays.csv': 'file-GHEwSWR7ezMvHrQ3X648wn',
 		}
+		self.blob = None
+		self.blobs = [ ]
+		self.genai_client = None
+		self.generation_config = { }
+		self.output_text = ''
+		self.request = { }
+		self.tool_type = None
 
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -5422,8 +5350,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'create_storage_client( self ) -> storage.Client')
+			exception.method = 'create_storage_client( self ) -> storage.Client'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5444,9 +5371,7 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			if '/' in bucket:
-				raise ValueError( 'Supply a bucket name without a prefix.' )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.create_bucket( self.bucket_name )
@@ -5475,9 +5400,7 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			if '/' in bucket:
-				raise ValueError( 'Supply a bucket name without a prefix.' )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.get_bucket( self.bucket_name )
@@ -5506,9 +5429,7 @@ class CloudBuckets( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			if '/' in bucket:
-				raise ValueError( 'Supply a bucket name without a prefix.' )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.bucket( self.bucket_name )
@@ -5561,8 +5482,8 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or object creation fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			throw_if( 'name', name )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			throw_if( 'name', name, str, identifier=True )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5577,12 +5498,11 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'create( self, bucket: str, name: str ) -> Blob')
+			exception.method = 'create( self, **args ) -> Blob'
 			Logger( ).write( exception )
 			raise exception
 
-	def upload( self, path: str, bucket: str, name: str=None ) -> Blob:
+	def upload( self, path: str, bucket: str, name: Optional[ str ]=None ) -> Blob:
 		"""Upload a local file to a bucket.
 
 		Purpose:
@@ -5591,7 +5511,7 @@ class CloudBuckets( Gemini ):
 		Args:
 			path (str): Local file path.
 			bucket (str): Bucket name.
-			name (str): Optional object name.
+			name (Optional[str]): Optional object name. Defaults to ``None``.
 
 		Returns:
 			Blob: Uploaded object.
@@ -5600,8 +5520,8 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			throw_if( 'path', path )
-			throw_if( 'bucket', bucket )
+			throw_if( 'path', path, str, identifier=True )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
 			self.file_path = path
 			self.bucket_name = bucket
 			self.object_name = (
@@ -5620,9 +5540,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'upload( self, path: str, bucket: str, '
-				'name: str ) -> Blob')
+			exception.method = 'upload( self, **args ) -> Blob'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5643,8 +5561,8 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or retrieval fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			throw_if( 'name', name )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			throw_if( 'name', name, str, identifier=True )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5657,9 +5575,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'retrieve( self, bucket: str, name: str ) '
-				'-> Optional[ Blob ]')
+			exception.method = 'retrieve( self, **args ) -> Optional[ Blob ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5679,7 +5595,7 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or listing fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
 			self.bucket_name = bucket
 			self.client = self.create_storage_client( )
 			self.bucket = self.client.bucket(
@@ -5696,14 +5612,11 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'list( self, bucket: str ) -> List[ Blob ]')
+			exception.method = 'list( self, bucket: str ) -> List[ Blob ]'
 			Logger( ).write( exception )
 			raise exception
 
-	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str,
-		temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None,
-		max_tokens: int=None, stops: List[ str ]=None, instruct: str=None ) -> str:
+	def execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Execute a grounded Interactions request.
 
 		Purpose:
@@ -5713,13 +5626,13 @@ class CloudBuckets( Gemini ):
 			prompt (str): User prompt.
 			model (str): Gemini model identifier.
 			tool_type (str): Grounding tool type.
-			temperature (float): Sampling temperature.
-			top_p (float): Top-P sampling value.
-			frequency (float): Compatibility frequency-penalty value.
-			presence (float): Compatibility presence-penalty value.
-			max_tokens (int): Maximum output-token count.
-			stops (List[str]): Stop sequences.
-			instruct (str): Optional system instruction.
+			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
+			top_p (Optional[float]): Top-P sampling value. Defaults to ``None``.
+			frequency (Optional[float]): Compatibility frequency-penalty value. Defaults to ``None``.
+			presence (Optional[float]): Compatibility presence-penalty value. Defaults to ``None``.
+			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
+			instruct (Optional[str]): Optional system instruction. Defaults to ``None``.
 
 		Returns:
 			str: Generated grounded response.
@@ -5728,21 +5641,21 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or execution fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
-			throw_if( 'model', model )
-			throw_if( 'tool_type', tool_type )
+			throw_if( 'prompt', prompt, str )
+			throw_if( 'model', model, str, identifier=True )
+			throw_if( 'tool_type', tool_type, str, identifier=True )
 			self.prompt = prompt
 			self.model = model
 			self.tool_type = tool_type
-			if frequency or presence:
-				raise ValueError( 'Interactions does not support frequency or presence penalties.' )
+			if frequency is not None:
+				throw_if( 'frequency', frequency, (int, float), 0, 0 )
+			if presence is not None:
+				throw_if( 'presence', presence, (int, float), 0, 0 )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
-			if stops is not None and not isinstance( stops, list ):
-				raise TypeError( 'Expected a list for stops.' )
 			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 
@@ -5751,32 +5664,8 @@ class CloudBuckets( Gemini ):
 				raise ValueError(
 					f'Unsupported grounding tool: {self.tool_type}' )
 
-			self.generation_config = { }
-
-			if self.temperature is not None:
-				self.generation_config[
-					'temperature' ] = self.temperature
-
-			if self.top_p is not None:
-				self.generation_config[
-					'top_p' ] = self.top_p
-
-			if self.max_tokens is not None and self.max_tokens > 0:
-				self.generation_config[
-					'max_output_tokens' ] = self.max_tokens
-
-			self.stop_sequences = [
-				str( item ).strip( )
-				for item in self.stops
-				if item is not None and str(
-					item ).strip( )
-			]
-
-			if self.stop_sequences:
-				self.generation_config[
-					'stop_sequences' ] = self.stop_sequences
-
-			throw_if( 'api_key', self.api_key )
+			self.generation_config = self.sampling_config( )
+			throw_if( 'api_key', self.api_key, str, identifier=True )
 			self.genai_client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=types.HttpOptions(
@@ -5789,14 +5678,11 @@ class CloudBuckets( Gemini ):
 				'store': False,
 			}
 
-			if self.instructions is not None and str(
-					self.instructions ).strip( ):
-				self.request[ 'system_instruction' ] = str(
-					self.instructions ).strip( )
+			if self.instructions:
+				self.request[ 'system_instruction' ] = self.instructions
 
 			if self.generation_config:
-				self.request[ 'generation_config' ] = (
-					self.generation_config)
+				self.request[ 'generation_config' ] = self.generation_config
 
 			self.interaction = self.genai_client.interactions.create(
 				**self.request )
@@ -5811,18 +5697,11 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'execute_grounded_interaction( self, prompt: str, '
-				'model: str, tool_type: str, temperature: float, '
-				'top_p: float, frequency: float, presence: float, '
-				'max_tokens: int, stops: List[ str ], '
-				'instruct: str ) -> str')
+			exception.method = 'execute_grounded_interaction( self, **args ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
-	def web_search( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None,
-		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
-		stops: List[ str ]=None, instruct: str=None ) -> str:
+	def web_search( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Generate a Google Search-grounded response.
 
 		Purpose:
@@ -5831,13 +5710,13 @@ class CloudBuckets( Gemini ):
 		Args:
 			prompt (str): Question or instruction for the model.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.5-flash-lite'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -5846,7 +5725,7 @@ class CloudBuckets( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -5866,9 +5745,7 @@ class CloudBuckets( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def search_maps( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: float=None,
-		top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None,
-		stops: List[ str ]=None, instruct: str=None ) -> str:
+	def search_maps( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
 		"""Generate a Google Maps-grounded response.
 
 		Purpose:
@@ -5877,13 +5754,13 @@ class CloudBuckets( Gemini ):
 		Args:
 			prompt (str): Question or instruction for the model.
 			model (str): Gemini model identifier. Defaults to 'gemini-3.5-flash-lite'.
-			temperature (float): Optional sampling temperature. Defaults to None.
-			top_p (float): Optional nucleus sampling probability. Defaults to None.
-			frequency (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			presence (float): Compatibility parameter. Use zero or omit. Defaults to None.
-			max_tokens (int): Output token limit. Zero uses the model default. Defaults to None.
-			stops (List[str]): Optional stop sequences. Defaults to None.
-			instruct (str): Optional system instructions. Defaults to None.
+			temperature (Optional[float]): Optional sampling temperature. Defaults to None.
+			top_p (Optional[float]): Optional nucleus sampling probability. Defaults to None.
+			frequency (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			presence (Optional[float]): Compatibility parameter. Use zero or omit. Defaults to None.
+			max_tokens (Optional[int]): Output token limit. Zero uses the model default. Defaults to None.
+			stops (Optional[List[str]]): Optional stop sequences. Defaults to None.
+			instruct (Optional[str]): Optional system instructions. Defaults to None.
 
 		Returns:
 			str: Generated text for the supplied prompt.
@@ -5892,7 +5769,7 @@ class CloudBuckets( Gemini ):
 			Error: If input validation or generation fails.
 		"""
 		try:
-			throw_if( 'prompt', prompt )
+			throw_if( 'prompt', prompt, str )
 			return self.execute_grounded_interaction(
 				prompt=prompt,
 				model=model,
@@ -5929,8 +5806,8 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or deletion fails.
 		"""
 		try:
-			throw_if( 'bucket', bucket )
-			throw_if( 'name', name )
+			throw_if( 'bucket', bucket, str, pattern=r'[^/]+' )
+			throw_if( 'name', name, str, identifier=True )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5944,8 +5821,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = (
-				'delete( self, bucket: str, name: str ) -> bool')
+			exception.method = 'delete( self, **args ) -> bool'
 			Logger( ).write( exception )
 			raise exception
 

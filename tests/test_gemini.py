@@ -189,3 +189,63 @@ class GeminiTests( unittest.TestCase ):
 			image = path.with_suffix( '.png' )
 			gemini.PIL.Image.new( 'RGB', ( 2, 2 ) ).save( image )
 			self.assertEqual( files.build_document_block( str( image ) )[ 'type' ], 'image' )
+
+	def test_sampling_boundaries( self ) -> None:
+		"""Reject invalid numeric controls consistently before making provider requests."""
+		for provider in (gemini.Chat( ), gemini.Images( ), gemini.Files( ), gemini.Transcription( ), gemini.Translation( )):
+			with self.subTest( provider=type( provider ).__name__ ):
+				build = provider.build_generation_config
+				self.assertEqual( build( temperature=0, top_p=1, max_tokens=0 ), { 'temperature': 0, 'top_p': 1 } )
+				for value in (True, -1, 2.1, float( 'nan' ), float( 'inf' ), '1'):
+					self.assertRaises( gemini.Error, build, temperature=value )
+				for value in (False, -1, 1.1):
+					self.assertRaises( gemini.Error, build, top_p=value )
+				for value in (False, -1, 1.5):
+					self.assertRaises( gemini.Error, build, max_tokens=value )
+		self.assertRaises( gemini.Error, gemini.TTS( ).build_generation_config, 'Kore', max_tokens=-1 )
+		self.assertRaises( gemini.Error, gemini.CloudBuckets( ).web_search, 'Question', max_tokens=-1 )
+		self.client.interactions.create.assert_not_called( )
+
+	def test_literal_stops( self ) -> None:
+		"""Preserve significant whitespace and reject malformed stop lists."""
+		for provider in (gemini.Chat( ), gemini.Files( )):
+			stops = [ '\n\n', ' END ' ]
+			config = provider.build_generation_config( stops=stops )
+			self.assertEqual( config[ 'stop_sequences' ], stops )
+			for invalid in ('stop', [ '' ], [ None ], [ 1 ]):
+				self.assertRaises( gemini.Error, provider.build_generation_config, stops=invalid )
+
+	def test_context_contract( self ) -> None:
+		"""Keep native steps and text intact while rejecting malformed legacy messages."""
+		chat = gemini.Chat( )
+		step = { 'type': 'model_output', 'content': [ { 'type': 'text', 'text': 'Answer' } ] }
+		history = chat.normalize_context( [ { 'role': 'user', 'content': [ '  A', 'B  ' ] }, step ] )
+		self.assertEqual( history[ 0 ][ 'content' ][ 0 ][ 'text' ], '  A\nB  ' )
+		self.assertEqual( history[ 1 ], step )
+		for message in (None, { 'role': 'unknown', 'content': 'Hello' }, { 'role': 'user', 'content': [ 1 ] }):
+			self.assertRaises( gemini.Error, chat.normalize_context, [ message ] )
+
+	def test_capability_queries( self ) -> None:
+		"""Inspect a different model without overwriting the active selection."""
+		images = gemini.Images( )
+		chat = gemini.Chat( )
+		selected = images.model, chat.model
+		images.supports_image_size( 'gemini-3-pro-image' )
+		images.supports_search_grounding( 'gemini-3-pro-image' )
+		images.supports_image_search( 'gemini-3-pro-image' )
+		chat.get_supported_tools( 'gemini-3.6-flash' )
+		self.assertEqual( (images.model, chat.model), selected )
+		self.assertRaises( gemini.Error, chat.generate_text_stream )
+		self.client.interactions.create.assert_not_called( )
+
+	def test_resource_and_flag_validation( self ) -> None:
+		"""Reject invalid resource names, display names and flags before SDK calls."""
+		files = gemini.Files( )
+		stores = gemini.FileSearch( )
+		for provider in (files, stores):
+			self.assertRaises( gemini.Error, provider.retrieve, 'invalid' )
+			self.assertRaises( gemini.Error, provider.delete, 'invalid' )
+		self.assertRaises( gemini.Error, files.upload, 'document.txt', name=1 )
+		self.assertRaises( gemini.Error, gemini.Chat( ).generate_text, 'Hello', 'gemini-3.6-flash', frequency=False )
+		self.assertRaises( gemini.Error, gemini.Images( ).build_grounding_tools, grounded=1 )
+		self.assertFalse( self.client.mock_calls )
