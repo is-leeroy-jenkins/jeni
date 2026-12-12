@@ -401,61 +401,18 @@ class Gemini( ):
 			raise exception
 
 class Chat( Gemini ):
-	"""Gemini text-generation wrapper.
+	"""Provides conversational text generation using the Gemini Interactions API.
 
 	Purpose:
-		Executes text-generation, grounding, structured-output, streaming, URL Context,
-		File Search, Google Search, Google Maps, and Code Execution workflows through the
-		Gemini Interactions API. The class preserves the application-facing contract used by
-		Jeni while maintaining conversation history through the existing client-managed
-		application state.
+		Manage conversational input, model configuration, structured output,
+		grounding, tool selection, streaming, and response processing.
 
-	Attributes:
-		use_vertex (bool): Whether Vertex AI configuration is enabled.
-		http_options (HttpOptions): Gemini client HTTP configuration.
-		client (Optional[genai.Client]): Gemini SDK client.
-		storage_client (Optional[storage.Client]): Optional Google Cloud Storage client.
-		contents (Optional[List[Dict[str, Any]]]): Complete Interactions input timeline.
-		input_steps (List[Dict[str, Any]]): Interactions input steps submitted to Gemini.
-		image_uri (Optional[str]): Optional image URI retained for interface compatibility.
-		audio_uri (Optional[str]): Optional audio URI retained for interface compatibility.
-		file_path (Optional[str]): Optional local file path retained for compatibility.
-		files (List[str]): File identifiers retained for interface compatibility.
-		content_block (str): Additional content prepended to the active prompt.
-		context (List[Dict[str, Any]]): Existing application-managed conversation history.
-		urls (List[str]): URL-context values.
-		max_urls (int): Maximum URL values included in the prompt.
-		response_schema (Optional[Dict[str, Any]]): Parsed structured-output schema.
-		safety_profile (str): Safety-profile value retained for UI compatibility.
-		safety_settings (Optional[List[Dict[str, str]]]): Optional Gemini safety settings.
-		file_search_store_names (List[str]): File Search Store resource names.
-		interaction (Optional[interactions.Interaction]): Most recent Gemini Interaction.
-		interaction_id (Optional[str]): Identifier of the most recent Interaction.
-		steps (List[Any]): Steps returned by the most recent Interaction.
-		response (Optional[interactions.Interaction]): Raw response used by application token accounting.
-		output_text (str): Generated response text.
-		grounding_sources (List[Dict[str, Any]]): Normalized grounding citations.
-		generation_config (Dict[str, Any]): Interactions generation configuration.
-		interaction_response_format (Optional[List[Dict[str, Any]]]): Interactions response-format value.
-		tool_objects (List[Dict[str, Any]]): Interactions server-side tool definitions.
-		stream (bool): Whether streaming is enabled.
-		stream_handler (Optional[Callable[[str], None]]): Text-delta callback.
-		grounding_metadata (Optional[Any]): Grounding metadata retained for compatibility.
-		media_resolution (Optional[str]): Selected media resolution.
-		reasoning (Optional[str]): Requested thinking level.
-		request (Dict[str, Any]): Prepared Interactions request.
-		source_keys (Set[Tuple[str, str, str]]): Keys for deduplicating grounding sources.
-		source_values (List[Dict[str, Any]]): Grounding records in response order.
-		input_context (Optional[List[Dict[str, Any]]]): Original messages before normalization.
-		input_urls (Optional[List[str]]): Original URLs before deduplication and limiting.
-		checked_model (Optional[str]): Model examined by the latest capability query.
-		value (Any): Most recent input to recursive normalization.
-		source (Optional[ Dict[ str, Any ] ]): Source metadata supplied for citation processing.
-		default_type (Optional[ str ]): Fallback category for the supplied source.
-		input_schema (Optional[Union[str, Dict[str, Any]]]): Supplied structured response schema.
-		source_interaction (Optional[ interactions.Interaction ]): Interaction supplied for grounding extraction.
+	Args:
+		model (str): Gemini model identifier.
+
+	Returns:
+		Chat: Initialized conversational interface.
 	"""
-	
 	input_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]
 	input_context: Optional[ List[ Dict[ str, Any ] ] ]
 	input_urls: Optional[ List[ str ] ]
@@ -481,7 +438,7 @@ class Chat( Gemini ):
 	response_schema: Optional[ Dict[ str, Any ] ]
 	safety_profile: str
 	safety_settings: Optional[ List[ Dict[ str, str ] ] ]
-	file_search_store_names: List[ str ]
+	file_search_store_names: Optional[ List[ str ] ]
 	interaction: Optional[ interactions.Interaction ]
 	interaction_id: Optional[ str ]
 	steps: List[ Any ]
@@ -499,28 +456,27 @@ class Chat( Gemini ):
 	request: Dict[ str, Any ]
 	source_keys: Set[ Tuple[ str, str, str ] ]
 	source_values: List[ Dict[ str, Any ] ]
-	
+
 	def __init__( self, model: str='gemini-3.5-flash-lite' ) -> None:
-		"""Initialize the Chat wrapper.
+		"""Initialize the conversational interface.
 
 		Purpose:
-			Initializes text-generation configuration, Interactions request state, grounding
-			state, conversation-history state, and response placeholders. The constructor
-			performs local state assignment only.
+			Initialize the model, client configuration, generation settings,
+			conversation history, and response collections.
 
 		Args:
-			model (str): Default Gemini text-generation model. Defaults to ``'gemini-3.5-flash-lite'``.
+			model (str): Gemini model identifier.
 
 		Returns:
-			None: This method initializes object state through side effects.
+			None: Initializes the instance.
 		"""
 		super( ).__init__( )
+		self.model = model
 		self.api_version = 'v1beta'
 		self.http_options = types.HttpOptions( api_version=self.api_version )
 		self.use_vertex = False
 		self.client = None
 		self.storage_client = None
-		self.model = model
 		self.prompt = None
 		self.instructions = None
 		self.number = 1
@@ -576,708 +532,594 @@ class Chat( Gemini ):
 		self.source = None
 		self.default_type = None
 		self.source_interaction = None
-	
+
 	@property
 	def model_options( self ) -> List[ str ]:
-		"""Return supported Gemini text-generation models.
+		"""Get the available conversational models.
 
 		Purpose:
-			Provides the text-generation model identifiers exposed by the Jeni Text,
-			Document Q&A, File Search Stores, and Google Cloud Buckets interfaces.
+			Provide the Gemini model identifiers available to the application.
 
 		Returns:
-			List[str]: Supported Gemini text-generation model identifiers.
+			List[str]: Conversational model identifiers.
 		"""
-		return [ 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash' ]
-	
+		return [ 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3.8-flash',
+			'gemini-3.1-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash', ]
+
 	@property
 	def tool_options( self ) -> List[ str ]:
-		"""Return supported Interactions server-side tools.
+		"""Get the available conversational tools.
 
 		Purpose:
-			Provides the server-side tools exposed by the Jeni Text interface.
+			Provide the tool identifiers supported by the conversational interface.
 
 		Returns:
-			List[str]: Supported Interactions tool identifiers.
+			List[str]: Available tool identifiers.
 		"""
 		return [ 'google_search', 'google_maps', 'url_context', 'file_search', 'code_execution', ]
-	
+
 	@property
 	def reasoning_options( self ) -> List[ str ]:
-		"""Return supported thinking levels.
+		"""Get the supported thinking levels.
 
 		Purpose:
-			Provides the thinking-level values exposed by the Jeni model controls.
+			Provide the thinking levels supported by the selected model.
 
 		Returns:
-			List[str]: Supported thinking-level values.
+			List[str]: Available thinking levels.
 		"""
-		return [ 'THINKING_LEVEL_UNSPECIFIED', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH', ]
-	
+		options = [ 'THINKING_LEVEL_UNSPECIFIED', 'LOW', 'MEDIUM', 'HIGH', ]
+		if self.model in ('gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash',):
+			options.insert( 1, 'MINIMAL' )
+		return options
+
 	@property
 	def media_options( self ) -> List[ str ]:
-		"""Return supported media-resolution values.
+		"""Get the available media resolutions.
 
 		Purpose:
-			Preserves the media-resolution option contract used by the Jeni interface.
+			Provide media resolution identifiers retained for compatibility.
 
 		Returns:
-			List[str]: Supported media-resolution values.
+			List[str]: Available media resolutions.
 		"""
 		return [ 'media_resolution_high', 'media_resolution_medium', 'media_resolution_low', ]
-	
+
 	@property
 	def choice_options( self ) -> List[ str ]:
-		"""Return supported tool-choice values.
+		"""Get the available tool selection options.
 
 		Purpose:
-			Provides the tool-selection values accepted by the Interactions API.
+			Provide tool selection modes supported by the Interactions API.
 
 		Returns:
-			List[str]: Supported tool-choice values.
+			List[str]: Available tool selection modes.
 		"""
 		return [ 'auto', 'any', 'none', 'validated', ]
-	
+
 	@property
 	def include_options( self ) -> List[ str ]:
-		"""Return compatibility include options.
+		"""Get the available response inclusion options.
 
 		Purpose:
-			Preserves the option values consumed by existing Jeni controls while citations
-			and tool execution are retrieved from typed Interaction steps.
+			Retain the existing property without exposing unsupported
+			response inclusion identifiers.
 
 		Returns:
-			List[str]: Existing Jeni include-option values.
+			List[str]: Response inclusion options.
 		"""
-		return [ 'file_search_call.results', 'message.input_image.image_url',
-			'message.output_text.logprobs', 'reasoning.encrypted_content', ]
-	
+		return [ ]
+
 	@property
 	def modality_options( self ) -> List[ str ]:
-		"""Return supported response modalities.
+		"""Get the available response modalities.
 
 		Purpose:
-			Provides response-modality values used by the Jeni Text interface.
+			Provide the response modalities available for text generation.
 
 		Returns:
-			List[str]: Supported response modalities.
+			List[str]: Available response modalities.
 		"""
 		return [ '', 'text', ]
-	
+
 	@property
 	def format_options( self ) -> List[ str ]:
-		"""Return supported text response MIME types.
+		"""Get the available response formats.
 
 		Purpose:
-			Provides text and structured-output MIME types used by the Text interface.
+			Provide the MIME types available for conversational responses.
 
 		Returns:
-			List[str]: Supported response MIME types.
+			List[str]: Available response MIME types.
 		"""
-		return [ 'text/plain', 'application/json' ]
-	
+		return [ 'text/plain', 'application/json', ]
+
 	def get_supported_tools( self, model: str ) -> List[ str ]:
-		"""Return tools supported by the selected model.
+		"""Get the tools supported by a model.
 
 		Purpose:
-			Builds the tool list consumed by the Jeni Text controls and conditionally includes
-			Google Maps for models that expose that capability.
+			Determine the conversational tools available to the specified model.
 
 		Args:
 			model (str): Gemini model identifier.
 
 		Returns:
-			List[str]: Tool identifiers supported by the selected model.
+			List[str]: Supported tool identifiers.
 
 		Raises:
-			Error: Raised when validation or tool-list construction fails.
+			Error: Raised when tool retrieval fails.
 		"""
 		try:
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
 			self.checked_model = model
 			options = [ 'google_search', 'url_context', 'file_search', 'code_execution', ]
-			
 			if self.supports_google_maps( self.checked_model ):
 				options.append( 'google_maps' )
-			
 			return options
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'get_supported_tools( self, model: str ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def supports_google_maps( self, model: str ) -> bool:
-		"""Return whether a model supports Google Maps grounding.
+		"""Determine Google Maps availability.
 
 		Purpose:
-			Centralizes Google Maps feature gating for the Jeni Text controls.
+			Determine whether the specified model supports Google Maps grounding.
 
 		Args:
 			model (str): Gemini model identifier.
 
 		Returns:
-			bool: True when Google Maps may be exposed; otherwise False.
+			bool: True when Google Maps grounding is supported.
 
 		Raises:
-			Error: Raised when validation or model comparison fails.
+			Error: Raised when model capability evaluation fails.
 		"""
 		try:
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
 			self.checked_model = model
-			maps_models = self.model_options + [ 'gemini-3.5-flash' ]
-			return self.checked_model in maps_models
+			return self.checked_model in ('gemini-3.8-flash', 'gemini-3.6-flash',
+				'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview',
+				'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite',)
+
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'supports_google_maps( self, model: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-	
-	def normalize_value( self, value: Any=None ) -> Any:
-		"""Convert an SDK value into standard Python data.
+
+	def normalize_value( self, value: Any  ) -> Any:
+		"""Normalize a response value.
 
 		Purpose:
-			Recursively converts SDK response models, dictionaries, and sequences into
-			ordinary Python values used by history and citation processing.
+			Convert Gemini response objects and nested collections into
+			JSON-compatible Python values.
 
 		Args:
-			value (Any): SDK or Python value to normalize. Defaults to ``None``.
+			value (Any): Response value.
 
 		Returns:
-			Any: Equivalent standard Python value.
+			Any: Normalized response value.
 
 		Raises:
 			Error: Raised when value normalization fails.
 		"""
 		try:
+			throw_if( 'value', value )
 			self.value = value
+			if isinstance( self.value, BaseModel ):
+				return self.value.model_dump( mode='json', exclude_none=True )
+			if isinstance( self.value, dict ):
+				result = { key: self.normalize_value( item ) for key, item in self.value.items( ) }
+				self.value = value
+				return result
+			if isinstance( self.value, (list, tuple, set) ):
+				result = [ self.normalize_value( item ) for item in self.value ]
+				self.value = value
+				return result
 			if self.value is None or isinstance( self.value, (str, int, float, bool) ):
 				return self.value
-			
-			try:
-				if isinstance( self.value, dict ):
-					return { key: self.normalize_value( item ) for key, item in self.value.items( ) }
-			
-				if isinstance( self.value, (list, tuple, set) ):
-					return [ self.normalize_value( item ) for item in self.value ]
-			
-				if isinstance( self.value, BaseModel ):
-					return self.normalize_value( self.value.model_dump( mode='json', exclude_none=True ) )
-			
-				return str( self.value )
-			finally:
-				self.value = value
+			return str( self.value )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'normalize_value( self, value: Any=None ) -> Any'
 			Logger( ).write( exception )
 			raise exception
-	
-	def normalize_context( self, context: Optional[ List[ Dict[ str, Any ] ] ]=None ) -> List[ Dict[ str, Any ] ]:
-		"""Convert application history into Interactions steps.
+
+	def normalize_context( self, context: List[ Dict[ str, Any ] ]=None ) -> List[ Dict[ str, Any ] ]:
+		"""Normalize conversation history.
 
 		Purpose:
-			Preserves existing Interactions steps and converts Jeni role/content dictionaries
-			into ``user_input`` and ``model_output`` steps for stateless conversation history.
+			Convert conversation messages and existing interaction steps
+			into Gemini Interactions input steps.
 
 		Args:
-			context (Optional[List[Dict[str, Any]]]): Existing conversation history. Defaults to ``None``.
+			context (Optional[List[Dict[str, Any]]]): Conversation history.
 
 		Returns:
-			List[Dict[str, Any]]: Interactions-compatible history steps.
+			List[Dict[str, Any]]: Normalized conversational history.
 
 		Raises:
-			Error: Raised when conversation history cannot be normalized.
+			Error: Raised when conversation normalization fails.
 		"""
 		try:
-			if context is not None and not isinstance( context, list ):
-				raise TypeError( 'Expected a list for context.' )
-			history_steps: List[ Dict[ str, Any ] ] = [ ]
-			
-			for message in context or [ ]:
-				throw_if( 'message', message )
+			self.input_context = context
+			self.context = [ ]
+			for message in self.input_context or [ ]:
 				if 'type' in message:
-					throw_if( 'type', message[ 'type' ] )
-					if message[ 'type' ] != message[ 'type' ].strip( ):
-						raise ValueError( 'type contains surrounding whitespace.' )
-					history_steps.append( self.normalize_value( message ) )
+					self.context.append( self.normalize_value( message ) )
 					continue
-
-				role = message.get( 'role' )
-				if role not in ('user', 'assistant', 'model'):
-					raise ValueError( 'Invalid conversation role.' )
-				content = message.get( 'content' )
-				throw_if( 'message content', content )
+				role = message[ 'role' ]
+				content = message[ 'content' ]
 				if isinstance( content, list ):
 					content = '\n'.join( content )
-				step_type = 'user_input' if role == 'user' else 'model_output'
-				history_steps.append( { 'type': step_type, 'content': [ { 'type': 'text', 'text': content } ] } )
-
-			self.input_context = context.copy( ) if context is not None else None
-			self.context = history_steps
+				step_type = \
+				{ 'user': 'user_input', 'assistant': 'model_output', 'model': 'model_output', }[
+					role ]
+				self.context.append(
+					{ 'type': step_type, 'content': [ { 'type': 'text', 'text': content, }, ], } )
 			return self.context
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'normalize_context( self, context: Optional[ List[ Dict[ str, Any ] ] ]=None ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'normalize_context( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def build_urls( self, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ str ]:
-		"""Build the normalized URL list.
+		"""Build the reference URL collection.
 
 		Purpose:
-			Rejects blank URLs and removes duplicates while preserving order and applies the
-			configured maximum before URL values are supplied to the active request.
+			Collect distinct reference URLs while preserving their
+			original order and applying the requested limit.
 
 		Args:
-			urls (Optional[List[str]]): Candidate URL values. Defaults to ``None``.
-			max_urls (int): Maximum URLs to retain; zero retains all values. Defaults to ``0``.
+			urls (Optional[List[str]]): Reference URLs.
+			max_urls (int): Maximum number of URLs. Zero retains all URLs.
 
 		Returns:
-			List[str]: Normalized URL values.
+			List[str]: Reference URLs.
 
 		Raises:
-			Error: Raised when URL normalization fails.
+			Error: Raised when URL processing fails.
 		"""
 		try:
-			if urls is not None and not isinstance( urls, list ):
-				raise TypeError( 'Expected a list for urls.' )
-			throw_if( 'max_urls', max_urls )
-			if isinstance( max_urls, bool ):
-				raise ValueError( 'max_urls must be a finite number.' )
-			if max_urls < 0:
-				raise ValueError( 'max_urls must be at least 0.' )
-			normalized_urls: List[ str ] = [ ]
-			for url in urls or [ ]:
-				throw_if( 'url', url )
-				if url != url.strip( ):
-					raise ValueError( 'url contains surrounding whitespace.' )
-				if any( char.isspace( ) for char in url ):
-					raise ValueError( 'Expected a URL without spaces.' )
-				parsed = urlsplit( url )
-				if parsed.scheme not in ( 'http', 'https' ) or not parsed.hostname:
-					raise ValueError( 'Expected an HTTP or HTTPS URL.' )
-
-				if url not in normalized_urls:
-					normalized_urls.append( url )
-			
-			if max_urls > 0:
-				normalized_urls = normalized_urls[ :max_urls ]
-			
+			self.input_urls = urls
 			self.max_urls = max_urls
-			self.input_urls = urls.copy( ) if urls is not None else None
-			self.urls = normalized_urls
+			self.urls = [ ]
+			for url in self.input_urls or [ ]:
+				if url not in self.urls:
+					self.urls.append( url )
+			if self.max_urls > 0:
+				self.urls = self.urls[ :self.max_urls ]
 			return self.urls
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_urls( self, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ str ]'
+			exception.method = 'build_urls( self, **args ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
-		"""Build the complete Interactions input timeline.
+
+	def build_input( self, prompt: str, content: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None,
+		max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
+		"""Build conversational input.
 
 		Purpose:
-			Combines existing client-managed conversation history with optional content,
+			Combine previous conversation steps, supplemental text,
 			reference URLs, and the current user prompt.
 
 		Args:
-			prompt (str): Current user prompt.
-			content (str): Optional content prepended to the prompt. Defaults to ``''``.
-			context (Optional[List[Dict[str, Any]]]): Existing conversation history. Defaults to ``None``.
-			urls (Optional[List[str]]): URL-context values. Defaults to ``None``.
-			max_urls (int): Maximum number of URLs. Defaults to ``0``.
+			prompt (str): User prompt.
+			content (str): Supplemental text.
+			context (Optional[List[Dict[str, Any]]]): Conversation history.
+			urls (Optional[List[str]]): Reference URLs.
+			max_urls (int): Maximum number of reference URLs.
 
 		Returns:
-			List[Dict[str, Any]]: Complete Interactions input timeline.
+			List[Dict[str, Any]]: Complete interaction input.
 
 		Raises:
-			Error: Raised when validation or input construction fails.
+			Error: Raised when input construction fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
-			if context is not None and not isinstance( context, list ):
-				raise TypeError( 'Expected a list for context.' )
-			if urls is not None and not isinstance( urls, list ):
-				raise TypeError( 'Expected a list for urls.' )
-			throw_if( 'max_urls', max_urls )
-			if type( max_urls ) is not int or max_urls < 0:
-				raise ValueError( 'Expected a nonnegative URL limit.' )
 			self.prompt = prompt
-			if content is not None and content != '':
-				throw_if( 'content', content )
 			self.content_block = content
-			self.input_context = context.copy( ) if context is not None else None
-			self.input_steps = self.normalize_context( self.input_context ).copy( )
-			self.input_urls = urls.copy( ) if urls is not None else None
+			self.input_context = context
+			self.input_urls = urls
 			self.max_urls = max_urls
-			self.urls = self.build_urls( self.input_urls, self.max_urls )
-			current_parts: List[ str ] = [ ]
+			self.normalize_context( self.input_context )
+			self.build_urls( self.input_urls, self.max_urls )
+			self.input_steps = self.context.copy( )
+			parts: List[ str ] = [ ]
 			if self.content_block:
-				current_parts.append( self.content_block )
-			
+				parts.append( self.content_block )
 			if self.urls:
-				current_parts.append(
-					'Reference URLs:\n' + '\n'.join( f'- {url}' for url in self.urls ) )
-			
-			current_parts.append( self.prompt )
-			current_text = '\n\n'.join( current_parts )
-			
+				references = '\n'.join( f'- {url}' for url in self.urls )
+				parts.append( f'Reference URLs:\n{references}' )
+			parts.append( self.prompt )
 			self.input_steps.append( { 'type': 'user_input',
-				'content': [ { 'type': 'text', 'text': current_text, }, ], } )
-			
+				'content': [ { 'type': 'text', 'text': '\n\n'.join( parts ), }, ], } )
 			self.contents = self.input_steps.copy( )
 			return self.input_steps
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = "build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]"
+			exception.method = "build_input( self, **args ) -> List[ Dict[ str, Any ] ]"
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
-		"""Build the Interactions generation configuration.
+
+	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0,
+		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='',
+		tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
+		"""Build the generation configuration.
 
 		Purpose:
-			Converts supported Jeni inference controls into the Interactions generation
-			configuration while preserving explicit zero sampling values.
+			Construct the generation settings supported by the Gemini
+			Interactions API.
 
 		Args:
-			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.0``.
-			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.0``.
-			top_k (int): Reserved for compatibility. Set to zero for Interactions. Defaults to ``0``.
-			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
-			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
-			reasoning (str): Thinking-level value. Defaults to ``''``.
-			tool_choice (Optional[str]): Tool-selection behavior. Defaults to ``None``.
+			temperature (float): Retained temperature setting.
+			top_p (float): Retained nucleus sampling setting.
+			top_k (int): Retained token sampling setting.
+			max_tokens (int): Maximum number of output tokens.
+			stops (Optional[List[str]]): Literal stop sequences.
+			reasoning (str): Thinking level.
+			tool_choice (Optional[str]): Tool selection mode.
 
 		Returns:
-			Dict[str, Any]: Interactions generation configuration.
+			Dict[str, Any]: Interaction generation configuration.
 
 		Raises:
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative integer token limit.' )
-			if stops is not None and ( not isinstance( stops, list ) or any( not isinstance( item, str ) or not item for item in stops ) ):
-				raise ValueError( 'Expected a list of nonempty stop strings.' )
-			throw_if( 'top_k', top_k )
-			if type( top_k ) is not int or top_k != 0:
-				raise ValueError( 'top_k must be zero.' )
-			if reasoning and not isinstance( reasoning, str ):
-				raise TypeError( 'Expected a reasoning level.' )
-			if reasoning and reasoning.upper( ) not in ( *self.reasoning_options, 'UNSPECIFIED' ):
-				raise ValueError( 'Unsupported reasoning level.' )
-			if tool_choice and tool_choice not in self.choice_options:
-				raise ValueError( 'Unsupported tool choice.' )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.top_k = top_k
 			self.max_tokens = max_tokens
-			self.stops = stops.copy( ) if stops is not None else [ ]
+			self.stops = stops
 			self.reasoning = reasoning
 			self.tool_choice = tool_choice
-			self.generation_config = self.sampling_config( )
-			if self.reasoning and self.reasoning.upper( ) not in ( 'THINKING_LEVEL_UNSPECIFIED', 'UNSPECIFIED' ):
-				self.generation_config[ 'thinking_level' ] = self.reasoning.lower( )
+			self.generation_config = { }
+			if self.max_tokens:
+				self.generation_config[ 'max_output_tokens' ] = self.max_tokens
+			if self.stops:
+				self.generation_config[ 'stop_sequences' ] = self.stops.copy( )
+			if self.reasoning:
+				level = self.reasoning.upper( )
+				if level in self.reasoning_options and level != 'THINKING_LEVEL_UNSPECIFIED':
+					self.generation_config[ 'thinking_level' ] = level.lower( )
 			if self.tool_choice:
 				self.generation_config[ 'tool_choice' ] = self.tool_choice
 			return self.generation_config
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = "build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]"
+			exception.method = "build_generation_config( self, **args ) -> Dict[ str, Any ]"
 			Logger( ).write( exception )
 			raise exception
-	
-	def parse_response_schema( self, response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None ) -> Optional[ Dict[ str, Any ] ]:
-		"""Parse an optional structured-output schema.
+
+	def parse_response_schema( self,
+		response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None ) -> Dict[ str, Any ]:
+		"""Parse the response schema.
 
 		Purpose:
-			Accepts a dictionary or JSON string and converts it into the JSON Schema mapping
-			required by the Interactions API.
+			Convert a serialized JSON schema into a dictionary or retain
+			a schema supplied as a dictionary.
 
 		Args:
-			response_schema (Optional[Union[str, Dict[str, Any]]]): Optional JSON Schema dictionary or JSON string. Defaults to ``None``.
+			response_schema (Optional[Union[str, Dict[str, Any]]]): JSON schema.
 
 		Returns:
-			Optional[Dict[str, Any]]: Parsed JSON Schema, or None when absent.
+			Optional[Dict[str, Any]]: Parsed response schema.
 
 		Raises:
-			Error: Raised when a nonblank schema cannot be parsed.
+			Error: Raised when schema parsing fails.
 		"""
 		try:
-			if response_schema is None:
-				self.response_schema = None
-				return None
+			self.input_schema = response_schema
+			self.response_schema = None
+			if isinstance( self.input_schema, dict ):
+				self.response_schema = self.input_schema
 			
-			if isinstance( response_schema, dict ):
-				self.response_schema = response_schema
-				return self.response_schema
-			
-			if not isinstance( response_schema, str ):
-				raise TypeError( 'Expected a JSON string or schema dictionary.' )
-			schema_text = response_schema.strip( )
-			if not schema_text:
-				self.response_schema = None
-				return None
-			
-			schema_value = json.loads( schema_text )
-			if not isinstance( schema_value, dict ):
-				raise ValueError( 'The response schema must contain a JSON object.' )
-			
-			self.response_schema = schema_value
+			elif self.input_schema:
+				schema_text = self.input_schema.strip( )
+				if schema_text:
+					self.response_schema = json.loads( schema_text )
 			return self.response_schema
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'parse_response_schema( self, response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None ) -> Optional[ Dict[ str, Any ] ]'
+			exception.method = 'parse_response_schema( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_response_format( self, response_format: str='', response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ List[ Dict[ str, Any ] ] ]:
-		"""Build the Interactions response format.
+
+	def build_response_format( self, response_format: str='',
+		response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None,
+		modalities: Optional[ List[ str ] ]=None ) -> Optional[ List[ Dict[ str, Any ] ] ]:
+		"""Build the interaction response format.
 
 		Purpose:
-			Converts the Jeni MIME type, response modalities, and optional JSON Schema into
-			the polymorphic response-format structure used by the current Interactions API.
+			Configure plain text, JSON, or structured JSON output.
 
 		Args:
-			response_format (str): Requested text MIME type. Defaults to ``''``.
-			response_schema (Optional[Union[str, Dict[str, Any]]]): Optional JSON Schema mapping or JSON string. Defaults to ``None``.
-			modalities (Optional[List[str]]): Requested response modalities. Defaults to ``None``.
+			response_format (str): Requested response MIME type.
+			response_schema (Optional[Union[str, Dict[str, Any]]]): JSON schema.
+			modalities (Optional[List[str]]): Requested response modalities.
 
 		Returns:
-			Optional[List[Dict[str, Any]]]: Interactions response-format value.
+			Optional[List[Dict[str, Any]]]: Interaction response format.
 
 		Raises:
-			Error: Raised when response-format construction fails.
+			Error: Raised when response format construction fails.
 		"""
 		try:
-			if response_schema is not None and not isinstance( response_schema, (str, dict) ):
-				raise TypeError( 'Expected a JSON string or schema dictionary.' )
-			if response_format not in ( None, '', *self.format_options ):
-				raise ValueError( 'Unsupported response format.' )
-			if modalities is not None and not isinstance( modalities, list ):
-				raise TypeError( 'Expected a list for modalities.' )
-			for modality in modalities or [ ]:
-				if not isinstance( modality, str ) or modality.lower( ) not in self.modality_options:
-					raise ValueError( 'Unsupported text response modality.' )
-
-			self.response_schema = self.parse_response_schema( response_schema )
-			self.input_schema = response_schema
 			self.response_format = response_format
-			self.response_modalities = [ modality.lower( ) for modality in modalities or [ ] if modality ]
+			self.input_schema = response_schema
+			self.response_modalities = modalities
+			self.parse_response_schema( self.input_schema )
 			self.interaction_response_format = None
 			if self.response_schema is not None:
 				self.interaction_response_format = [
-					{ 'type': 'text', 'mime_type': 'application/json', 'schema': self.response_schema } ]
+					{ 'type': 'text', 'mime_type': 'application/json',
+						'schema': self.response_schema, }, ]
+			
 			elif self.response_format == 'application/json':
-				self.interaction_response_format = [ { 'type': 'text', 'mime_type': self.response_format } ]
+				self.interaction_response_format = [
+					{ 'type': 'text', 'mime_type': self.response_format, }, ]
 			return self.interaction_response_format
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = "build_response_format( self, response_format: str='', response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ List[ Dict[ str, Any ] ] ]"
+			exception.method = "build_response_format( self, **args ) -> List[ Dict[ str, Any ] ]"
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
-		"""Build Interactions server-side tools.
+
+	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None,
+		file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
+		"""Build the interaction tools.
 
 		Purpose:
-			Translates Jeni tool identifiers into Interactions tool declarations. URL Context
-			is enabled when selected or when URLs are supplied. File Search is enabled when
-			File Search Store resource names are supplied.
+			Construct tool definitions for Google Search, Google Maps,
+			URL context, code execution, and File Search.
 
 		Args:
-			tools (Optional[List[str]]): Selected tool identifiers. Defaults to ``None``.
-			urls (Optional[List[str]]): Normalized URL-context values. Defaults to ``None``.
-			file_search_store_names (Optional[List[str]]): File Search Store names. Defaults to ``None``.
+			tools (Optional[List[str]]): Selected tools.
+			urls (Optional[List[str]]): Reference URLs.
+			file_search_store_names (Optional[List[str]]): File Search Store names.
 
 		Returns:
-			List[Dict[str, Any]]: Interactions server-side tool declarations.
+			List[Dict[str, Any]]: Interaction tool definitions.
 
 		Raises:
 			Error: Raised when tool construction fails.
 		"""
 		try:
-			if tools is not None and not isinstance( tools, list ):
-				raise TypeError( 'Expected a list for tools.' )
-			if urls is not None and not isinstance( urls, list ):
-				raise TypeError( 'Expected a list for urls.' )
-			if file_search_store_names is not None and not isinstance( file_search_store_names, list ):
-				raise TypeError( 'Expected a list for file_search_store_names.' )
-			selected_tools = tools if tools is not None else [ ]
-			supported = self.get_supported_tools( self.model )
-			if any( tool not in supported for tool in selected_tools ):
-				raise ValueError( 'Unsupported tool for the selected model.' )
-			for store in file_search_store_names or [ ]:
-				throw_if( 'store_id', store )
-				if not re.fullmatch( r'fileSearchStores/[A-Za-z0-9_-]+', store ):
-					raise ValueError( 'Invalid resource name for store_id.' )
-
-			if 'file_search' in selected_tools and not file_search_store_names:
-				raise ValueError( 'Select a File Search Store before querying.' )
-			if urls is not self.urls:
-				self.urls = self.build_urls( urls, self.max_urls )
-			self.tools = selected_tools.copy( )
-			self.file_search_store_names = file_search_store_names.copy( ) if file_search_store_names is not None else [ ]
+			self.tools = tools
+			self.input_urls = urls
+			self.file_search_store_names = file_search_store_names
 			self.tool_objects = [ ]
-			
-			if 'google_search' in self.tools:
+			if self.input_urls is not self.urls:
+				self.build_urls( self.input_urls, self.max_urls )
+			selected = self.tools or [ ]
+			if 'google_search' in selected:
 				self.tool_objects.append( { 'type': 'google_search', } )
-			
-			if ('google_maps' in self.tools and self.supports_google_maps( self.model )):
+			if 'google_maps' in selected and self.supports_google_maps( self.model ):
 				self.tool_objects.append( { 'type': 'google_maps', } )
-			
-			if 'url_context' in self.tools or self.urls:
+			if 'url_context' in selected or self.urls:
 				self.tool_objects.append( { 'type': 'url_context', } )
-			
-			if 'code_execution' in self.tools:
+			if 'code_execution' in selected:
 				self.tool_objects.append( { 'type': 'code_execution', } )
-			
+			if 'file_search' in selected and not self.file_search_store_names:
+				raise ValueError( 'Select a File Search Store before querying.' )
 			if self.file_search_store_names:
 				self.tool_objects.append( { 'type': 'file_search',
 					'file_search_store_names': self.file_search_store_names, } )
-			
 			return self.tool_objects
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_tools( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def append_source( self, source: Dict[ str, Any ], default_type: str ) -> None:
-		"""Append one normalized grounding source.
+		"""Append a grounding source.
 
 		Purpose:
-			Converts provider citation and tool-result fields into the stable source shape
-			consumed by Jeni and prevents duplicate records.
+			Extract source metadata and retain distinct grounding references.
 
 		Args:
-			source (Dict[str, Any]): Provider citation or result mapping.
-			default_type (str): Source type used when omitted by the mapping.
+			source (Dict[str, Any]): Grounding source metadata.
+			default_type (str): Default grounding source type.
 
 		Returns:
-			None: This method updates source state through side effects.
+			None: Updates the grounding source collection.
 
 		Raises:
-			Error: Raised when validation or source normalization fails.
+			Error: Raised when source processing fails.
 		"""
 		try:
 			throw_if( 'source', source )
 			throw_if( 'default_type', default_type )
-			if default_type != default_type.strip( ):
-				raise ValueError( 'default_type contains surrounding whitespace.' )
 			self.source = source
 			self.default_type = default_type
-
 			source_type = self.source.get( 'type' ) or self.default_type
+			source_title = (self.source.get( 'title' ) or self.source.get(
+				'display_name' ) or self.source.get( 'file_name' ) or self.source.get(
+				'name' ) or '')
+			source_url = (self.source.get( 'uri' ) or self.source.get( 'url' ) or self.source.get(
+				'source_url' ) or self.source.get( 'document_uri' ) or '')
+			source_text = (
+					self.source.get( 'text' ) or self.source.get( 'snippet' ) or self.source.get(
+				'quote' ) or self.source.get( 'source' ) or self.source.get(
+				'search_suggestions' ) or '')
+			source_file_id = (self.source.get( 'file_id' ) or self.source.get(
+				'file_name' ) or self.source.get( 'document_name' ) or '')
 			if not isinstance( source_type, str ):
 				source_type = self.default_type
-			source_title = (
-				self.source.get( 'title' ) or self.source.get( 'display_name' ) or self.source.get(
-					'file_name' ) or self.source.get( 'name' ) or '' )
-			source_title = source_title.strip( ) if isinstance( source_title, str ) else str( source_title ).strip( )
-			source_url = (
-				self.source.get( 'uri' ) or self.source.get( 'url' ) or self.source.get(
-					'source_url' ) or self.source.get( 'document_uri' ) or '' )
-			source_url = source_url.strip( ) if isinstance( source_url, str ) else str( source_url ).strip( )
-			source_text = (
-				self.source.get( 'text' ) or self.source.get( 'snippet' ) or self.source.get(
-					'quote' ) or self.source.get( 'source' ) or self.source.get( 'search_suggestions' ) or '' )
-			source_text = source_text.strip( ) if isinstance( source_text, str ) else str( source_text ).strip( )
-			source_file_id = (
-				self.source.get( 'file_id' ) or self.source.get( 'file_name' ) or self.source.get(
-					'document_name' ) or '' )
-			source_file_id = source_file_id.strip( ) if isinstance( source_file_id, str ) else str( source_file_id ).strip( )
-			
-			if not any( [ source_title, source_url, source_text,
-				source_file_id, ] ):
+			if not isinstance( source_title, str ):
+				source_title = str( source_title )
+			if not isinstance( source_url, str ):
+				source_url = str( source_url )
+			if not isinstance( source_text, str ):
+				source_text = str( source_text )
+			if not isinstance( source_file_id, str ):
+				source_file_id = str( source_file_id )
+			source_title = source_title.strip( )
+			source_url = source_url.strip( )
+			source_text = source_text.strip( )
+			source_file_id = source_file_id.strip( )
+			if not any( (source_title, source_url, source_text, source_file_id) ):
 				return
-			
-			source_key = (source_type, source_url or source_file_id or source_title,
-				source_text,)
-			
+			source_key = (source_type, source_url or source_file_id or source_title, source_text,)
 			if source_key in self.source_keys:
 				return
-			
 			self.source_keys.add( source_key )
-			self.source_values.append(
-				{ 'type': source_type, 'title': source_title or None,
-					'snippet': source_text or None, 'url': source_url or None,
-					'files_id': source_file_id or None, 'metadata': self.source, } )
+			self.source_values.append( { 'type': source_type, 'title': source_title or None,
+				'snippet': source_text or None, 'url': source_url or None,
+				'files_id': source_file_id or None, 'metadata': self.source, } )
+
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'append_source( self, source: Dict[ str, Any ], default_type: str ) -> None'
+			exception.method = 'append_source( self, **args ) -> None'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def extract_grounding_sources( self, interaction: interactions.Interaction ) -> List[ Dict[ str, Any ] ]:
-		"""Extract grounding citations from an Interaction.
+		"""Extract grounding sources.
 
 		Purpose:
-			Collects model-output annotations and supported server-side tool-result data
-			from the current Interaction steps.
+			Collect citations and tool results associated with a completed
+			Gemini interaction.
 
 		Args:
-			interaction (interactions.Interaction): Completed Gemini Interaction.
+			interaction (interactions.Interaction): Completed interaction.
 
 		Returns:
-			List[Dict[str, Any]]: Normalized grounding-source records.
+			List[Dict[str, Any]]: Distinct grounding references.
 
 		Raises:
-			Error: Raised when validation or citation extraction fails.
+			Error: Raised when source extraction fails.
 		"""
 		try:
 			throw_if( 'interaction', interaction )
@@ -1286,59 +1128,51 @@ class Chat( Gemini ):
 			self.source_keys = set( )
 			source_steps = self.normalize_value( self.source_interaction.steps or [ ] )
 			for step in source_steps:
-				source_step_type = step[ 'type' ]
-				if source_step_type == 'model_output':
+				step_type = step[ 'type' ]
+				if step_type == 'model_output':
 					for block in step.get( 'content' ) or [ ]:
-						annotations = block.get( 'annotations' ) or [ ]
-						
-						for annotation in annotations:
-							if not isinstance( annotation, dict ):
-								continue
-							
-							annotation_type = annotation.get( 'type' ) or 'citation'
-							if not isinstance( annotation_type, str ):
-								annotation_type = str( annotation_type )
-							self.append_source( annotation, annotation_type )
+						for annotation in block.get( 'annotations' ) or [ ]:
+							if isinstance( annotation, dict ) and annotation:
+								annotation_type = annotation.get( 'type' ) or 'citation'
+								if not isinstance( annotation_type, str ):
+									annotation_type = 'citation'
+								self.append_source( annotation, annotation_type )
 				
-				elif source_step_type in ('google_search_result', 'file_search_result',
+				elif step_type in ('google_search_result', 'file_search_result',
 					'url_context_result', 'google_maps_result', 'code_execution_result',):
-					result_value = step.get( 'result' )
+					result = step.get( 'result' )
+					if isinstance( result, list ):
+						for item in result:
+							if isinstance( item, dict ) and item:
+								self.append_source( item, step_type )
 					
-					if isinstance( result_value, list ):
-						for result in result_value:
-							if isinstance( result, dict ) and result:
-								self.append_source( result, source_step_type )
-					
-					elif isinstance( result_value, dict ) and result_value:
-						self.append_source( result_value, source_step_type )
-			
+					elif isinstance( result, dict ) and result:
+						self.append_source( result, step_type )
 			self.grounding_sources = self.source_values.copy( )
 			return self.grounding_sources
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'extract_grounding_sources( self, interaction: interactions.Interaction ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'extract_grounding_sources( self, *args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def capture_interaction( self, interaction: interactions.Interaction ) -> None:
-		"""Capture a completed Gemini Interaction.
+		"""Capture a completed interaction.
 
 		Purpose:
-			Stores the raw response, identifier, output steps, generated text, and grounding
-			sources on the members consumed by the Jeni application.
+			Store the interaction response, identifier, output steps,
+			generated text, and grounding references.
 
 		Args:
-			interaction (interactions.Interaction): Completed Gemini Interaction.
+			interaction (interactions.Interaction): Completed interaction.
 
 		Returns:
-			None: This method updates response state through side effects.
+			None: Updates the interaction state.
 
 		Raises:
-			Error: Raised when validation or response extraction fails.
+			Error: Raised when interaction capture fails.
 		"""
 		try:
 			throw_if( 'interaction', interaction )
@@ -1349,109 +1183,100 @@ class Chat( Gemini ):
 			self.steps = [ ]
 			if self.interaction.steps:
 				self.steps.extend( self.interaction.steps )
-			self.output_text = ( self.interaction.output_text or '' ).strip( )
-			self.grounding_sources = self.extract_grounding_sources( self.interaction )
+			self.output_text = (self.interaction.output_text or '').strip( )
+			self.extract_grounding_sources( self.interaction )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'capture_interaction( self, interaction: interactions.Interaction ) -> None'
+			exception.method = 'capture_interaction( self, interaction: Interaction ) -> None'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def get_grounding_sources( self ) -> List[ Dict[ str, Any ] ]:
-		"""Return sources from the most recent Interaction.
+		"""Get the grounding sources.
 
 		Purpose:
-			Provides normalized grounding-source records consumed by Jeni response renderers.
+			Retrieve the grounding references associated with the most
+			recent interaction.
 
 		Returns:
-			List[Dict[str, Any]]: Grounding sources from the latest response.
+			List[Dict[str, Any]]: Captured grounding references.
 
 		Raises:
-			Error: The stored grounding records could not be copied.
+			Error: Raised when grounding source retrieval fails.
 		"""
 		try:
 			return self.grounding_sources.copy( )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'get_grounding_sources( self ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def get_structured_history( self ) -> List[ Dict[ str, Any ] ]:
-		"""Return the complete stateless conversation history.
+		"""Get the structured conversation history.
 
 		Purpose:
-			Combines the submitted input timeline with the output steps returned by the latest
-			Interaction so Jeni can preserve client-managed conversation state.
+			Combine conversational input and response steps for subsequent
+			stateless interactions.
 
 		Returns:
-			List[Dict[str, Any]]: Complete Interactions-compatible history.
+			List[Dict[str, Any]]: Structured conversation history.
 
 		Raises:
-			Error: Raised when output steps cannot be normalized.
+			Error: Raised when history construction fails.
 		"""
 		try:
-			structured_history: List[ Dict[ str, Any ] ] = [ ]
-			
+			history: List[ Dict[ str, Any ] ] = [ ]
 			for step in self.input_steps:
 				input_step = self.normalize_value( step )
 				if isinstance( input_step, dict ) and input_step:
-					structured_history.append( input_step )
-			
+					history.append( input_step )
 			for step in self.steps:
 				output_step = self.normalize_value( step )
 				if isinstance( output_step, dict ) and output_step:
-					structured_history.append( output_step )
-			
-			return structured_history
+					history.append( output_step )
+			return history
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'get_structured_history( self ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def generate_text_stream( self ) -> str:
-		"""Execute the prepared streaming Interactions request.
+		"""Generate a streaming text response.
 
 		Purpose:
-			Submits the active request, forwards text deltas to the application callback,
-			accumulates the complete generated text, and captures final usage metadata.
+			Process streaming interaction events, assemble response steps,
+			forward generated text, and capture the completed interaction.
 
 		Returns:
-			str: Complete generated text.
+			str: Generated response text.
 
 		Raises:
-			Error: Raised when streaming execution or event handling fails.
+			Error: Raised when streaming or response processing fails.
 		"""
 		try:
-			throw_if( 'request', self.request )
-			throw_if( 'client', self.client )
 			self.stream = True
 			self.request = self.request.copy( )
+			self.request[ 'stream' ] = self.stream
 			self.output_text = ''
 			self.grounding_sources = [ ]
-			self.request[ 'stream' ] = self.stream
-			steps = { }
-			stream_response = self.client.interactions.create( **self.request )
+			steps: Dict[ int, Dict[ str, Any ] ] = { }
+			arguments: Dict[ int, List[ str ] ] = { }
 			text_chunks: List[ str ] = [ ]
 			completed_interaction = None
-			
+			stream_response = self.client.interactions.create( **self.request )
 			for event in stream_response:
 				event_type = event.event_type
 				if event_type == 'step.start':
 					steps[ event.index ] = self.normalize_value( event.step )
+				
 				elif event_type == 'step.delta':
 					step = steps[ event.index ]
 					delta = self.normalize_value( event.delta )
@@ -1459,291 +1284,241 @@ class Chat( Gemini ):
 					if kind == 'text':
 						content = step.setdefault( 'content', [ ] )
 						if not content or content[ -1 ][ 'type' ] != 'text':
-							content.append( { 'type': 'text', 'text': '' } )
+							content.append( { 'type': 'text', 'text': '', } )
 						content[ -1 ][ 'text' ] += delta[ 'text' ]
 						text_chunks.append( delta[ 'text' ] )
-						if callable( self.stream_handler ):
+						if self.stream_handler is not None:
 							self.stream_handler( delta[ 'text' ] )
+					
 					elif kind == 'text_annotation_delta':
-						step[ 'content' ][ -1 ].setdefault( 'annotations', [ ] ).extend( delta[ 'annotations' ] )
+						annotations = step[ 'content' ][ -1 ].setdefault( 'annotations', [ ] )
+						annotations.extend( delta[ 'annotations' ] )
+					
 					elif kind == 'thought_summary':
 						step.setdefault( 'summary', [ ] ).append( delta[ 'content' ] )
+					
 					elif kind == 'thought_signature':
 						step[ 'signature' ] = delta[ 'signature' ]
-					elif kind.endswith( ( '_call', '_result' ) ):
+					
+					elif kind == 'arguments_delta':
+						arguments.setdefault( event.index, [ ] ).append( delta[ 'arguments' ] )
+					
+					elif kind.endswith( ('_call', '_result') ):
 						for key, value in delta.items( ):
-							if key == 'result' and key in step and isinstance( value, (list, str) ):
+							if key == 'result' and key in step and isinstance( value, (list,
+								str) ):
 								step[ key ] += value
 							else:
 								step[ key ] = value
+					
 					else:
 						raise ValueError( f'Unsupported text stream delta: {kind}' )
+				
+				elif event_type == 'step.stop':
+					if event.index in arguments:
+						argument_text = ''.join( arguments.pop( event.index ) )
+						if argument_text:
+							steps[ event.index ][ 'arguments' ] = json.loads( argument_text )
+				
 				elif event_type == 'interaction.completed':
 					completed_interaction = event.interaction
+				
 				elif event_type == 'error':
-					raise RuntimeError( event.error.message if event.error else 'Gemini stream failed.' )
-
-			if completed_interaction is None or completed_interaction.status != 'completed':
+					message = event.error.message if event.error else 'Gemini stream failed.'
+					raise RuntimeError( message )
+			if completed_interaction is None:
 				raise RuntimeError( 'Gemini stream ended before completion.' )
-			self.steps = completed_interaction.steps or [ steps[ index ] for index in sorted( steps ) ]
+			if completed_interaction.status != 'completed':
+				raise RuntimeError(
+					f'Gemini interaction ended with status {completed_interaction.status}.' )
+			self.steps = completed_interaction.steps or [ steps[ index ] for index in
+				sorted( steps ) ]
 			completed = self.normalize_value( completed_interaction )
 			completed[ 'steps' ] = self.normalize_value( self.steps )
 			self.interaction = interactions.Interaction.model_validate( completed )
-			self.response = self.interaction
-			self.content_response = self.interaction
-			self.interaction_id = self.interaction.id
-			self.output_text = (self.interaction.output_text or ''.join( text_chunks )).strip( )
+			self.capture_interaction( self.interaction )
 			if not self.output_text:
-				self.output_text = ''.join( part[ 'text' ] for step in self.normalize_value( self.steps )
-					if step[ 'type' ] == 'model_output' for part in step[ 'content' ] if part[ 'type' ] == 'text' ).strip( )
-			self.grounding_sources = self.extract_grounding_sources( self.interaction )
-			
+				self.output_text = ''.join( text_chunks ).strip( )
+			if not self.output_text:
+				self.output_text = ''.join(
+					part[ 'text' ] for step in self.normalize_value( self.steps ) if
+					step[ 'type' ] == 'model_output' for part in step[ 'content' ] if
+					part[ 'type' ] == 'text' ).strip( )
 			if not self.output_text:
 				raise ValueError( 'Gemini returned an empty streaming response.' )
-			
 			return self.output_text
+
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
 			exception.method = 'generate_text_stream( self ) -> str'
 			Logger( ).write( exception )
 			raise exception
-	
-	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
-		"""Generate text through the Gemini Interactions API.
+
+	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0,
+		top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0,
+		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='',
+		response_format: str='', tools: Optional[ List[ str ] ]=None,
+		tool_choice: Optional[ str ]=None, reasoning: str='',
+		modalities: Optional[ List[ str ] ]=None, media_resolution: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='',
+		urls: Optional[ List[ str ] ]=None, max_urls: int=0,
+		response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]='',
+		safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None,
+		stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
+		"""Generate a conversational text response.
 
 		Purpose:
-			Preserves Jeni's text-generation method contract while routing model execution
-			through the Interactions API. Existing client-managed history is converted into
-			Interactions steps and returned through ``get_structured_history()`` after the call.
+			Submit conversational input, system instructions, generation
+			settings, and tool definitions to the Gemini Interactions API.
 
 		Args:
-			prompt (str): Current user prompt.
+			prompt (str): User prompt.
 			model (str): Gemini model identifier.
-			number (int): One candidate by default. Zero selects the same model default.
-			temperature (float): Sampling temperature from 0 to 2. Defaults to ``0.0``.
-			top_p (float): Top-p sampling value from 0 to 1. Defaults to ``0.0``.
-			top_k (int): Reserved for compatibility. Set to zero for Interactions. Defaults to ``0``.
-			frequency (float): Reserved for compatibility. Omit or use zero. Defaults to ``0.0``.
-			presence (float): Reserved for compatibility. Omit or use zero. Defaults to ``0.0``.
-			max_tokens (int): Nonnegative output-token limit. Zero omits the limit. Defaults to ``0``.
-			stops (Optional[List[str]]): Nonempty literal stop strings, including whitespace. Defaults to ``None``.
-			instruct (str): System instruction text. Defaults to ``''``.
-			response_format (str): Requested response MIME type. Defaults to ``''``.
-			tools (Optional[List[str]]): Server-side tool identifiers. Defaults to ``None``.
-			tool_choice (Optional[str]): Tool-selection behavior. Defaults to ``None``.
-			reasoning (str): Thinking-level value. Defaults to ``''``.
-			modalities (Optional[List[str]]): Requested output modalities. Defaults to ``None``.
-			media_resolution (str): Leave empty for text interactions. Defaults to ``''``.
-			context (Optional[List[Dict[str, Any]]]): Client-managed conversation history. Defaults to ``None``.
-			content (str): Additional application content. Defaults to ``''``.
-			urls (Optional[List[str]]): URL-context values. Defaults to ``None``.
-			max_urls (int): Maximum number of URLs. Defaults to ``0``.
-			response_schema (Optional[Union[str, Dict[str, Any]]]): Optional JSON Schema mapping or JSON string. Defaults to ``''``.
-			safety_profile (str): Optional threshold applied to the four supported harm categories. Defaults to ``''``.
-			file_search_store_names (Optional[List[str]]): File Search Store names. Defaults to ``None``.
-			stream (bool): Whether to stream response text. Defaults to ``False``.
-			stream_handler (Optional[Callable[[str], None]]): Text-delta callback. Defaults to ``None``.
+			number (int): Retained candidate count setting.
+			temperature (float): Retained temperature setting.
+			top_p (float): Retained nucleus sampling setting.
+			top_k (int): Retained token sampling setting.
+			frequency (float): Retained frequency penalty setting.
+			presence (float): Retained presence penalty setting.
+			max_tokens (int): Maximum number of output tokens.
+			stops (Optional[List[str]]): Literal stop sequences.
+			instruct (str): System instructions.
+			response_format (str): Requested response MIME type.
+			tools (Optional[List[str]]): Selected conversational tools.
+			tool_choice (Optional[str]): Tool selection mode.
+			reasoning (str): Requested thinking level.
+			modalities (Optional[List[str]]): Requested response modalities.
+			media_resolution (str): Retained media resolution setting.
+			context (Optional[List[Dict[str, Any]]]): Conversation history.
+			content (str): Supplemental text.
+			urls (Optional[List[str]]): Reference URLs.
+			max_urls (int): Maximum number of reference URLs.
+			response_schema (Optional[Union[str, Dict[str, Any]]]): JSON schema.
+			safety_profile (str): Safety filtering threshold.
+			file_search_store_names (Optional[List[str]]): File Search Store names.
+			stream (bool): Enable streaming output.
+			stream_handler (Optional[Callable[[str], None]]): Streaming callback.
 
 		Returns:
 			str: Generated response text.
 
 		Raises:
-			Error: Raised when validation, request construction, or execution fails.
+			Error: Raised when generation or response processing fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
-			throw_if( 'number', number )
-			if isinstance( number, bool ):
-				raise ValueError( 'number must be a finite number.' )
-			if number < 0:
-				raise ValueError( 'number must be at least 0.' )
-			if number > 1:
-				raise ValueError( 'number cannot exceed 1.' )
-			throw_if( 'stream', stream )
-			if media_resolution:
-				raise ValueError( 'Text interactions do not accept media resolution.' )
-			if safety_profile and safety_profile not in ( 'OFF', 'BLOCK_NONE', 'BLOCK_ONLY_HIGH', 'BLOCK_MEDIUM_AND_ABOVE', 'BLOCK_LOW_AND_ABOVE' ):
-				raise ValueError( 'Invalid safety profile.' )
-			if reasoning and not isinstance( reasoning, str ):
-				raise TypeError( 'Expected a reasoning level.' )
-			if reasoning and reasoning.upper( ) not in ( *self.reasoning_options, 'UNSPECIFIED' ):
-				raise ValueError( 'Unsupported reasoning level.' )
-			if context is not None and not isinstance( context, list ):
-				raise TypeError( 'Expected a list for context.' )
-			if urls is not None and not isinstance( urls, list ):
-				raise TypeError( 'Expected a list for urls.' )
-			throw_if( 'max_urls', max_urls )
-			if type( max_urls ) is not int or max_urls < 0:
-				raise ValueError( 'Expected a nonnegative URL limit.' )
-			throw_if( 'top_k', top_k )
-			if type( top_k ) is not int or top_k != 0:
-				raise ValueError( 'top_k must be zero.' )
-			if tool_choice and tool_choice not in self.choice_options:
-				raise ValueError( 'Unsupported tool choice.' )
-			if stops is not None and ( not isinstance( stops, list ) or any( not isinstance( item, str ) or not item for item in stops ) ):
-				raise ValueError( 'Expected nonempty stop strings.' )
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative token limit.' )
-			if response_format not in ( None, '', *self.format_options ):
-				raise ValueError( 'Unsupported response format.' )
-			if modalities is not None and not isinstance( modalities, list ):
-				raise TypeError( 'Expected a list for modalities.' )
-			if modalities and any( not isinstance( mode, str ) or mode.lower( ) not in self.modality_options for mode in modalities ):
-				raise ValueError( 'Unsupported text response modality.' )
-			if tools and 'file_search' in tools and not file_search_store_names:
-				raise ValueError( 'Select a File Search Store before querying.' )
-			if tools is not None and not isinstance( tools, list ):
-				raise TypeError( 'Expected a list for tools.' )
-			if file_search_store_names is not None and not isinstance( file_search_store_names, list ):
-				raise TypeError( 'Expected a list for file_search_store_names.' )
 			self.prompt = prompt
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported model.' )
 			self.model = model
-			if frequency is not None:
-				throw_if( 'frequency', frequency )
-				if type( frequency ) not in ( int, float ) or frequency != 0:
-					raise ValueError( 'frequency must be zero.' )
-			if presence is not None:
-				throw_if( 'presence', presence )
-				if type( presence ) not in ( int, float ) or presence != 0:
-					raise ValueError( 'presence must be zero.' )
 			self.number = number
-			self.candidate_count = self.number
-			self.frequency_penalty = frequency
-			self.presence_penalty = presence
-			self.instructions = instruct
-			if stream_handler is not None and not callable( stream_handler ):
-				raise TypeError( 'Expected a Boolean stream flag and an optional callback.' )
-			self.safety_profile = safety_profile
-			self.safety_settings = None
-			self.media_resolution = media_resolution
-			self.stream = stream
-			self.stream_handler = stream_handler
-			throw_if( 'api_key', self.api_key )
-			if self.api_key != self.api_key.strip( ):
-				raise ValueError( 'api_key contains surrounding whitespace.' )
-
-			if content is not None and content != '':
-				throw_if( 'content', content )
-			self.input_context = context.copy( ) if context is not None else None
-			self.content_block = content
-			self.input_urls = urls.copy( ) if urls is not None else None
-			self.max_urls = max_urls
-			self.input_steps = self.build_input( prompt=self.prompt, content=self.content_block,
-				context=self.input_context, urls=self.input_urls, max_urls=self.max_urls )
-			
-			self.reasoning = reasoning
+			self.candidate_count = number
 			self.temperature = temperature
 			self.top_p = top_p
 			self.top_k = top_k
+			self.frequency_penalty = frequency
+			self.presence_penalty = presence
 			self.max_tokens = max_tokens
-			self.stops = stops.copy( ) if stops is not None else [ ]
-			self.tool_choice = tool_choice
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, top_k=self.top_k, max_tokens=self.max_tokens, stops=self.stops,
-				reasoning=self.reasoning, tool_choice=self.tool_choice )
-			
+			self.stops = stops
+			self.instructions = instruct
 			self.response_format = response_format
-			self.response_modalities = modalities.copy( ) if modalities is not None else [ ]
+			self.tools = tools
+			self.tool_choice = tool_choice
+			self.reasoning = reasoning
+			self.response_modalities = modalities
+			self.media_resolution = media_resolution
+			self.input_context = context
+			self.content_block = content
+			self.input_urls = urls
+			self.max_urls = max_urls
 			self.input_schema = response_schema
-			self.interaction_response_format = self.build_response_format(
-				response_format=self.response_format, response_schema=self.input_schema,
-				modalities=self.response_modalities )
-			
-			self.tools = tools.copy( ) if tools is not None else [ ]
-			self.file_search_store_names = file_search_store_names.copy( ) if file_search_store_names is not None else [ ]
-			self.tool_objects = self.build_tools( tools=self.tools, urls=self.urls,
-				file_search_store_names=self.file_search_store_names )
-
-			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
+			self.safety_profile = safety_profile
+			self.file_search_store_names = file_search_store_names
+			self.stream = stream
+			self.stream_handler = stream_handler
+			self.build_input( prompt=self.prompt, content=self.content_block,
+				context=self.input_context, urls=self.input_urls, max_urls=self.max_urls, )
+			self.build_generation_config( temperature=self.temperature, top_p=self.top_p,
+				top_k=self.top_k, max_tokens=self.max_tokens, stops=self.stops,
+				reasoning=self.reasoning, tool_choice=self.tool_choice, )
+			self.build_response_format( response_format=self.response_format,
+				response_schema=self.input_schema, modalities=self.response_modalities, )
+			self.build_tools( tools=self.tools, urls=self.urls,
+				file_search_store_names=self.file_search_store_names, )
+			self.client = genai.Client( vertexai=self.use_vertex, api_key=self.api_key,
+				http_options=self.http_options, )
 			self.request = { 'model': self.model, 'input': self.input_steps, 'stream': self.stream,
 				'store': False, }
-			
 			if self.instructions:
 				self.request[ 'system_instruction' ] = self.instructions
-			
 			if self.tool_objects:
 				self.request[ 'tools' ] = self.tool_objects
-			
 			if self.generation_config:
 				self.request[ 'generation_config' ] = self.generation_config
-			
 			if self.interaction_response_format is not None:
 				self.request[ 'response_format' ] = self.interaction_response_format
-			
+			self.safety_settings = None
 			if self.safety_profile:
-				self.safety_settings = [ { 'type': category, 'threshold': self.safety_profile.lower( ) }
-					for category in ( 'hate_speech', 'dangerous_content', 'harassment', 'sexually_explicit' ) ]
+				self.safety_settings = [
+					{ 'type': category, 'threshold': self.safety_profile.lower( ),
+					} for category in
+					('hate_speech', 'dangerous_content', 'harassment', 'sexually_explicit',) ]
 				self.request[ 'safety_settings' ] = self.safety_settings
 			if self.stream:
 				return self.generate_text_stream( )
 			self.interaction = self.client.interactions.create( **self.request )
 			self.capture_interaction( self.interaction )
-			
 			if not self.output_text:
 				raise ValueError( 'Gemini returned an empty Interactions response.' )
-			
 			return self.output_text
+
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = "generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Optional[ Union[ str, Dict[ str, Any ] ] ]='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str"
+			exception.method = "generate_text( self, **args ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
 class Images( Gemini ):
-	"""Gemini image-generation, analysis, and editing wrapper.
+	"""Provides Gemini image generation, analysis, and editing.
 
 	Purpose:
-		Executes image generation, image understanding, and image editing through the Gemini
-		Interactions API. The class converts local images into Interactions image-content
-		blocks, builds image and text response formats, configures supported Google Search
-		grounding, captures generated image or text output, and preserves the application-facing
-		method contracts consumed by the Jeni Images mode.
+		Manage multimodal input, image generation settings, response formats,
+		Google Search grounding, image editing, and response extraction through
+		the Gemini Interactions API.
 
 	Attributes:
-		client (Optional[genai.Client]): Active Gemini client.
-		http_options (HttpOptions): Gemini client HTTP configuration.
-		aspect_ratio (Optional[str]): Requested output-image aspect ratio.
-		size (Optional[str]): Requested output-image size.
-		resolution (Optional[str]): Media-resolution value retained for UI compatibility.
-		max_output_tokens (Optional[int]): Maximum text-output token count.
-		output_mime_type (Optional[str]): Requested output-image MIME type.
-		response_mode (Optional[str]): Requested response-modality selection.
-		response_format_value (Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]): Interactions response-format configuration.
-		generation_config (Dict[str, Any]): Interactions generation configuration.
-		input_content (List[Dict[str, Any]]): Multimodal Interactions input.
-		tool_objects (List[Dict[str, Any]]): Interactions Google Search tool declarations.
-		interaction (Optional[interactions.Interaction]): Most recent Gemini Interaction.
-		response (Optional[interactions.Interaction]): Raw response used by application token accounting.
-		output_text (str): Text extracted from the latest Interaction.
-		output_image_content (Optional[Any]): Image content from the latest Interaction.
-		grounding_metadata (Optional[Any]): Grounding data retained for UI compatibility.
-		grounding_sources (List[Dict[str, Any]]): Normalized grounding records.
-		file_path (Optional[str]): Local input image path.
-		grounded (bool): Enable search grounding.
-		image_only (bool): Request only image output.
-		image_search (bool): Include image search results.
-		media_resolution (Optional[str]): Selected media resolution.
-		request (Dict[str, Any]): Prepared Interactions request.
-		checked_model (Optional[ str ]): Model examined without changing the selected image model.
+		model (str): Gemini image model selected for the interaction.
+		checked_model (Optional[str]): Model evaluated for supported capabilities.
+		client (Optional[genai.Client]): Gemini API client.
+		http_options (HttpOptions): HTTP configuration for the Gemini client.
+		aspect_ratio (Optional[str]): Requested output image aspect ratio.
+		size (Optional[str]): Requested image generation size.
+		resolution (Optional[str]): Requested output image resolution.
+		max_output_tokens (Optional[int]): Maximum generated output token count.
+		output_mime_type (Optional[str]): Requested output image MIME type.
+		response_mode (Optional[str]): Requested response modality selection.
+		response_format_value (Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]):
+			Interaction response format containing text or image specifications.
+		generation_config (Dict[str, Any]): Generation settings submitted to Gemini.
+		input_content (List[Dict[str, Any]]): Text and image input content blocks.
+		tool_objects (List[Dict[str, Any]]): Google Search tool definitions.
+		interaction (Optional[interactions.Interaction]): Most recent interaction.
+		response (Optional[interactions.Interaction]): Original provider response.
+		output_text (str): Text extracted from the interaction.
+		output_image_content (Optional[Any]): Generated image content returned by Gemini.
+		grounding_metadata (Optional[Any]): Grounding information from search results.
+		grounding_sources (List[Dict[str, Any]]): Search result records.
+		file_path (Optional[str]): Local image supplied for analysis or editing.
+		grounded (bool): Enables Google Search web grounding.
+		image_only (bool): Selects image output when no modality is specified.
+		image_search (bool): Enables Google Image Search grounding.
+		media_resolution (Optional[str]): Input media resolution setting.
+		request (Dict[str, Any]): Prepared Gemini interaction request.
 	"""
-	
+
 	checked_model: Optional[ str ]
 	client: Optional[ genai.Client ]
 	http_options: HttpOptions
@@ -1769,26 +1544,27 @@ class Images( Gemini ):
 	image_search: bool
 	media_resolution: Optional[ str ]
 	request: Dict[ str, Any ]
-	
+
 	def __init__( self, model: str='gemini-3.1-flash-image' ) -> None:
-		"""Initialize the Images wrapper.
+		"""Initialize the image interface.
 
 		Purpose:
-			Initializes image-model configuration, Interactions request state, output
-			configuration, and response placeholders. The constructor performs local state
-			assignment only and does not create a client or submit a provider request.
+			Initialize the Gemini client configuration, model selection,
+			image generation settings, and response collections.
 
 		Args:
-			model (str): Default Gemini image model. Defaults to ``'gemini-3.1-flash-image'``.
+			model (str): Gemini image model identifier.
 
 		Returns:
-			None: This method initializes object state through side effects.
+			None: Initializes the instance.
 		"""
 		super( ).__init__( )
 		self.model = model
 		self.api_version = 'v1beta'
 		self.http_options = types.HttpOptions( api_version=self.api_version )
 		self.client = None
+		self.checked_model = None
+		self.prompt = None
 		self.number = 1
 		self.instructions = None
 		self.temperature = None
@@ -1825,568 +1601,526 @@ class Images( Gemini ):
 		self.image_only = False
 		self.image_search = False
 		self.request = { }
-		self.checked_model = None
-	
+
 	@property
 	def model_options( self ) -> List[ str ]:
-		"""Return supported Gemini image models.
+		"""Get the available image models.
 
 		Purpose:
-			Provides image-generation and image-editing model identifiers exposed by the Jeni
-			Images mode.
+			Provide the Gemini image model identifiers available for
+			image generation, analysis, and editing.
 
 		Returns:
-			List[str]: Supported Gemini image-model identifiers.
+			List[str]: Available image model identifiers.
 		"""
 		return [ 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image', 'gemini-3-pro-image', ]
-	
+
 	@property
 	def include_options( self ) -> List[ str ]:
-		"""Return compatibility include options.
+		"""Get the response inclusion options.
 
 		Purpose:
-			Preserves the option contract consumed by existing Jeni controls.
+			Preserve the existing response inclusion interface without
+			exposing unsupported provider-specific identifiers.
 
 		Returns:
-			List[str]: Existing include-option values.
+			List[str]: Additional response inclusion options.
 		"""
-		return [ 'file_search_call.results', 'message.input_image.image_url',
-			'message.output_text.logprobs', 'reasoning.encrypted_content', ]
-	
+		return [ ]
+
 	@property
 	def aspect_options( self ) -> List[ str ]:
-		"""Return supported output-image aspect ratios.
+		"""Get the supported image aspect ratios.
 
 		Purpose:
-			Provides aspect-ratio values accepted by Gemini image response formats.
+			Provide the output aspect ratios available for the selected
+			Gemini image model.
 
 		Returns:
-			List[str]: Supported aspect ratios.
+			List[str]: Supported image aspect ratios.
 		"""
-		ratios = [ '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9' ]
+		ratios = [ '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', ]
 		if self.model == 'gemini-3.1-flash-image':
-			ratios.extend( [ '1:4', '1:8', '4:1', '8:1' ] )
+			ratios.extend( [ '1:4', '1:8', '4:1', '8:1', ] )
 		return ratios
-	
+
 	@property
 	def media_options( self ) -> List[ str ]:
-		"""Return supported media-resolution values.
+		"""Get the available media resolutions.
 
 		Purpose:
-			Provides media-resolution values retained by the Jeni image controls.
+			Provide the existing input media resolution identifiers.
 
 		Returns:
-			List[str]: Supported media-resolution values.
+			List[str]: Available media resolution identifiers.
 		"""
 		return [ 'media_resolution_high', 'media_resolution_medium', 'media_resolution_low', ]
-	
+
 	@property
 	def modality_options( self ) -> List[ str ]:
-		"""Return supported image response modes.
+		"""Get the available response modalities.
 
 		Purpose:
-			Provides text-only, image-only, and combined text-and-image output selections.
+			Provide the response selections available for image generation,
+			image analysis, and image editing.
 
 		Returns:
-			List[str]: Supported response-mode values.
+			List[str]: Available response modalities.
 		"""
 		return [ 'text', 'image', 'text_and_image', ]
-	
+
 	@property
 	def reasoning_options( self ) -> List[ str ]:
-		"""Return supported thinking levels.
+		"""Get the available image reasoning levels.
 
 		Purpose:
-			Provides thinking-level values accepted by supported image models.
+			Provide the configurable thinking levels supported by the
+			selected image model.
 
 		Returns:
-			List[str]: Supported thinking-level values.
+			List[str]: Available thinking levels.
 		"""
-		return [ 'unspecified', 'minimal', 'low', 'medium', 'high', ]
-	
+		if self.model in ('gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image',):
+			return [ 'unspecified', 'minimal', 'high', ]
+
+		return [ 'unspecified' ]
+
 	@property
 	def size_options( self ) -> List[ str ]:
-		"""Return supported output-image sizes.
+		"""Get the available output image sizes.
 
 		Purpose:
-			Provides output-image sizes accepted through the Interactions response format.
+			Provide the image generation resolutions supported by the
+			selected Gemini image model.
 
 		Returns:
-			List[str]: Supported image-size values.
+			List[str]: Supported output image sizes.
 		"""
 		if self.model == 'gemini-3.1-flash-lite-image':
 			return [ '1K' ]
 		if self.model == 'gemini-3-pro-image':
-			return [ '1K', '2K', '4K' ]
-		return [ '512', '1K', '2K', '4K' ]
-	
+			return [ '1K', '2K', '4K', ]
+		return [ '512', '1K', '2K', '4K', ]
+
 	@property
 	def tool_options( self ) -> List[ str ]:
-		"""Return supported image grounding tools.
+		"""Get the available image grounding tools.
 
 		Purpose:
-			Provides Google Web Search and Google Image Search selections used by the Jeni
-			Images mode.
+			Provide Google Search and Google Image Search options supported
+			by the selected image model.
 
 		Returns:
-			List[str]: Supported image tool identifiers.
+			List[str]: Available grounding tool identifiers.
 		"""
-		return [ 'google_search', 'image_search', ]
-	
+		if self.model == 'gemini-3.1-flash-image':
+			return [ 'google_search', 'image_search', ]
+		if self.model == 'gemini-3-pro-image':
+			return [ 'google_search' ]
+		return [ ]
+
 	@property
 	def choice_options( self ) -> List[ str ]:
-		"""Return supported tool-choice values.
+		"""Get the available tool selection options.
 
 		Purpose:
-			Preserves the existing Jeni tool-choice option contract.
+			Provide the tool selection modes exposed by the Gemini
+			Interactions API.
 
 		Returns:
-			List[str]: Supported tool-choice values.
+			List[str]: Available tool selection modes.
 		"""
 		return [ 'auto', 'any', 'none', 'validated', ]
-	
+
 	@property
 	def format_options( self ) -> List[ str ]:
-		"""Return supported text-output MIME types.
+		"""Get the available image response formats.
 
 		Purpose:
-			Provides text MIME types retained by the Jeni image controls.
+			Provide the MIME types available for generated image output.
 
 		Returns:
-			List[str]: Supported text-output MIME types.
+			List[str]: Available output image MIME types.
 		"""
-		return [ 'text/plain', 'application/json' ]
-	
+		return self.mime_options
+
 	@property
 	def mime_options( self ) -> List[ str ]:
-		"""Return supported generated-image MIME types.
+		"""Get the supported output image MIME types.
 
 		Purpose:
-			Provides image MIME types accepted by the Interactions image response format.
+			Provide the image encoding formats supported by the Gemini
+			Interactions API.
 
 		Returns:
-			List[str]: Supported generated-image MIME types.
+			List[str]: Supported image MIME types.
 		"""
-		return [ 'image/jpeg', 'image/png' ]
-	
+		return [ 'image/jpeg', 'image/png', ]
+
 	@property
 	def resolution_options( self ) -> List[ str ]:
-		"""Return supported output-image resolution options.
+		"""Get the available image resolutions.
 
 		Purpose:
-			Provides the output-size values exposed by the Jeni Images mode.
+			Expose the selected model's image size options through the
+			existing resolution interface.
 
 		Returns:
-			List[str]: Supported output-image sizes.
+			List[str]: Supported generation resolutions.
 		"""
 		return self.size_options
-	
+
 	def supports_image_size( self, model: str ) -> bool:
-		"""Return whether the selected model supports explicit image size.
+		"""Determine image size support.
 
 		Purpose:
-			Centralizes output-image-size feature gating for the Jeni image controls.
+			Determine whether the specified Gemini model supports an
+			explicit output image size.
 
 		Args:
-			model (str): Gemini image-model identifier.
+			model (str): Gemini image model identifier.
 
 		Returns:
-			bool: True when the model supports explicit image size.
+			bool: True when the model supports image size selection.
 
 		Raises:
-			Error: Raised when validation or model comparison fails.
+			Error: Raised when model capability evaluation fails.
 		"""
 		try:
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
 			self.checked_model = model
-			image_size_models = { 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image',
-				'gemini-3-pro-image', }
-			return self.checked_model in image_size_models
+			return self.checked_model in self.model_options
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'supports_image_size( self, model: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def supports_search_grounding( self, model: str ) -> bool:
-		"""Return whether the model supports Google Search grounding.
+		"""Determine Google Search grounding support.
 
 		Purpose:
-			Centralizes Google Search grounding feature gating for image generation.
+			Determine whether the specified Gemini image model supports
+			grounding with Google Search.
 
 		Args:
-			model (str): Gemini image-model identifier.
+			model (str): Gemini image model identifier.
 
 		Returns:
-			bool: True when the model supports Google Search grounding.
+			bool: True when Google Search grounding is supported.
 
 		Raises:
-			Error: Raised when validation or model comparison fails.
+			Error: Raised when model capability evaluation fails.
 		"""
 		try:
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
 			self.checked_model = model
-			search_grounding_models = { 'gemini-3.1-flash-image', 'gemini-3-pro-image', }
-			return self.checked_model in search_grounding_models
+			return self.checked_model in ('gemini-3.1-flash-image', 'gemini-3-pro-image',)
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'supports_search_grounding( self, model: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def supports_image_search( self, model: str ) -> bool:
-		"""Return whether the model supports Google Image Search grounding.
+		"""Determine Google Image Search support.
 
 		Purpose:
-			Restricts Google Image Search grounding to the model documented for that feature.
+			Determine whether the specified Gemini image model supports
+			grounding with Google Image Search.
 
 		Args:
-			model (str): Gemini image-model identifier.
+			model (str): Gemini image model identifier.
 
 		Returns:
 			bool: True when Google Image Search is supported.
 
 		Raises:
-			Error: Raised when validation or model comparison fails.
+			Error: Raised when model capability evaluation fails.
 		"""
 		try:
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
 			self.checked_model = model
 			return self.checked_model == 'gemini-3.1-flash-image'
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'supports_image_search( self, model: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-	
-	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None, image_only: bool=False ) -> List[ str ]:
-		"""Normalize the requested response modes.
+
+	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None,
+		image_only: bool=False ) -> List[ str ]:
+		"""Normalize the requested response modalities.
 
 		Purpose:
-			Converts the Jeni response-mode value into text and image modality identifiers used
-			to build the Interactions response format.
+			Translate the application's response selection into the text
+			and image modality identifiers used by Gemini.
 
 		Args:
-			response_modalities (Optional[str]): Jeni response-mode value. Defaults to ``None``.
-			image_only (bool): Whether image output must be included. Defaults to ``False``.
+			response_modalities (Optional[str]): Requested response selection.
+			image_only (bool): Select image output when no modality is specified.
 
 		Returns:
-			List[str]: Normalized response modes.
+			List[str]: Normalized response modalities.
 
 		Raises:
-			Error: Raised when response-mode normalization fails.
+			Error: Raised when modality normalization fails.
 		"""
 		try:
-			throw_if( 'image_only', image_only )
-			if response_modalities is not None and not isinstance( response_modalities, str ):
-				raise TypeError( 'Expected a response modality string.' )
-			mode_name = response_modalities.lower( ) if response_modalities else ''
-			if mode_name and mode_name not in self.modality_options:
-				raise ValueError( 'Unsupported response modality.' )
 			self.response_mode = response_modalities
 			self.image_only = image_only
-			if mode_name == 'text_and_image':
-				return [ 'text', 'image', ]
+			if self.response_mode:
+				mode = self.response_mode.lower( )
+				if mode == 'text_and_image':
+					self.response_modalities = [ 'text', 'image' ]
+				
+				elif mode == 'image':
+					self.response_modalities = [ 'image' ]
+				
+				elif mode == 'text':
+					self.response_modalities = [ 'text' ]
+				
+				else:
+					raise ValueError( 'Unsupported response modality.' )
 			
-			if mode_name == 'text':
-				return [ 'text', ]
+			elif self.image_only:
+				self.response_modalities = [ 'image' ]
 			
-			if mode_name == 'image':
-				return [ 'image', ]
-			
-			if self.image_only:
-				return [ 'image', ]
-			
-			return [ 'text', ]
+			else:
+				self.response_modalities = [ 'text' ]
+			return self.response_modalities
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'normalize_response_modalities( self, response_modalities: Optional[ str ]=None, image_only: bool=False ) -> List[ str ]'
+			exception.method = 'normalize_response_modalities( self, *args ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def get_image_mime_type( self, path: str ) -> str:
-		"""Return the MIME type for a local image.
+		"""Get the input image MIME type.
 
 		Purpose:
-			Uses the local file suffix to produce the image MIME type required by an
-			Interactions image-content block.
+			Determine the MIME type associated with the supplied local
+			image file extension.
 
 		Args:
-			path (str): Local image path.
+			path (str): Local image file path.
 
 		Returns:
 			str: Image MIME type.
 
 		Raises:
-			Error: Raised when validation or MIME-type resolution fails.
+			Error: Raised when the image MIME type cannot be determined.
 		"""
 		try:
 			throw_if( 'path', path )
-			if path != path.strip( ):
-				raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
-			file_suffix = Path( self.file_path ).suffix.lower( )
-			if file_suffix in ('.jpg', '.jpeg'):
-				return 'image/jpeg'
-			
-			if file_suffix == '.webp':
-				return 'image/webp'
-			
-			if file_suffix == '.gif':
-				return 'image/gif'
-			
-			if file_suffix == '.png':
-				return 'image/png'
-			raise ValueError( 'Unsupported image file extension.' )
+			extensions = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+				'.webp': 'image/webp', '.gif': 'image/gif', }
+			suffix = Path( self.file_path ).suffix.lower( )
+			return extensions[ suffix ]
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'get_image_mime_type( self, path: str ) -> str'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def build_image_input( self, prompt: str, path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]:
-		"""Build Interactions text and image input.
+		"""Build multimodal interaction input.
 
 		Purpose:
-			Creates a text content block and, when supplied, a base64-encoded local image
-			content block for image analysis or editing.
+			Construct the text input and optional Base64-encoded image
+			content submitted to the Gemini Interactions API.
 
 		Args:
-			prompt (str): Image-generation, analysis, or editing instruction.
-			path (Optional[str]): Optional local image path. Defaults to ``None``.
+			prompt (str): Image generation, analysis, or editing instructions.
+			path (Optional[str]): Local input image file path.
 
 		Returns:
-			List[Dict[str, Any]]: Interactions-compatible input content.
+			List[Dict[str, Any]]: Gemini interaction input content.
 
 		Raises:
-			Error: Raised when validation, file reading, or input construction fails.
+			Error: Raised when image loading or input construction fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
 			self.prompt = prompt
-			if path:
-				throw_if( 'path', path )
-				if path != path.strip( ):
-					raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
 			self.input_content = [ { 'type': 'text', 'text': self.prompt, }, ]
 			if self.file_path:
-				image_mime_type = self.get_image_mime_type( self.file_path )
+				mime_type = self.get_image_mime_type( self.file_path )
 				image_bytes = Path( self.file_path ).read_bytes( )
-				throw_if( 'image_bytes', image_bytes )
 				image_data = base64.b64encode( image_bytes ).decode( 'utf-8' )
-				self.input_content.append( { 'type': 'image', 'data': image_data,
-					'mime_type': image_mime_type, } )
-			
+				self.input_content.append(
+					{ 'type': 'image', 'data': image_data, 'mime_type': mime_type, } )
 			return self.input_content
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_image_input( self, prompt: str, path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_image_input( self, **args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
-		"""Build the Interactions image generation configuration.
+
+	def build_generation_config( self, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
+		"""Build the image generation configuration.
 
 		Purpose:
-			Converts supported Jeni inference values into the Interactions generation
-			configuration.
+			Construct the supported generation configuration while retaining
+			the application's existing sampling arguments.
 
 		Args:
-			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
-			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
-			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
+			temperature (Optional[float]): Retained temperature setting.
+			top_p (Optional[float]): Retained nucleus sampling setting.
+			max_tokens (Optional[int]): Maximum generated output token count.
 
 		Returns:
-			Dict[str, Any]: Interactions generation configuration.
+			Dict[str, Any]: Generation configuration.
 
 		Raises:
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative integer token limit.' )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = self.sampling_config( )
-			self.max_output_tokens = self.max_tokens
+			self.max_output_tokens = max_tokens
+			self.generation_config = { }
+			if self.max_output_tokens:
+				self.generation_config[ 'max_output_tokens' ] = self.max_output_tokens
 			return self.generation_config
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]'
+			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_response_format( self, response_modalities: Optional[ str ]=None, image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None, output_mime_type: Optional[ str ]=None ) -> Union[ Dict[ str, Any ], List[ Dict[ str, Any ] ] ]:
-		"""Build the Interactions image response format.
+
+	def build_response_format( self, response_modalities: Optional[ str ]=None,
+		image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None ) -> Union[ Dict[ str, Any ], List[ Dict[ str, Any ] ] ]:
+		"""Build the interaction response format.
 
 		Purpose:
-			Constructs text, image, or combined response formats and applies supported image
-			MIME type, aspect ratio, and output-size settings to the image format.
+			Construct the requested text and image output specifications,
+			including image encoding, resolution, and aspect ratio.
 
 		Args:
-			response_modalities (Optional[str]): Jeni response-mode value. Defaults to ``None``.
-			image_only (bool): Whether image output must be included. Defaults to ``False``.
-			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
-			resolution (Optional[str]): Requested output-image size. Defaults to ``None``.
-			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
+			response_modalities (Optional[str]): Requested response selection.
+			image_only (bool): Select image output by default.
+			aspect (Optional[str]): Output image aspect ratio.
+			resolution (Optional[str]): Output image resolution.
+			output_mime_type (Optional[str]): Output image MIME type.
 
 		Returns:
-			Union[Dict[str, Any], List[Dict[str, Any]]]: Interactions response-format object or list.
+			Union[Dict[str, Any], List[Dict[str, Any]]]: Interaction response format.
 
 		Raises:
-			Error: Raised when response-format construction fails.
+			Error: Raised when response format construction fails.
 		"""
 		try:
-			throw_if( 'image_only', image_only )
-			if response_modalities is not None and not isinstance( response_modalities, str ):
-				raise TypeError( 'Expected a response modality string.' )
-			if response_modalities and response_modalities.lower( ) not in self.modality_options:
-				raise ValueError( 'Unsupported response modality.' )
-			if aspect and aspect not in self.aspect_options:
-				raise ValueError( 'Unsupported aspect ratio for the selected image model.' )
-			if resolution and resolution not in self.size_options:
-				raise ValueError( 'Unsupported image size for the selected model.' )
-			if output_mime_type and output_mime_type not in self.mime_options:
-				raise ValueError( 'Unsupported image output MIME type.' )
-
 			self.response_mode = response_modalities
 			self.image_only = image_only
 			self.aspect_ratio = aspect
+			self.resolution = resolution
 			self.size = resolution
 			self.output_mime_type = output_mime_type
-			self.response_modalities = self.normalize_response_modalities( self.response_mode, self.image_only )
-			response_formats: List[ Dict[ str, Any ] ] = [ ]
+			self.normalize_response_modalities( response_modalities=self.response_mode,
+				image_only=self.image_only, )
+			formats: List[ Dict[ str, Any ] ] = [ ]
 			for modality in self.response_modalities:
-				image_format: Dict[ str, Any ] = { 'type': modality }
+				response_format: Dict[ str, Any ] = { 'type': modality, }
 				if modality == 'image':
 					if self.output_mime_type:
-						image_format[ 'mime_type' ] = self.output_mime_type
+						response_format[ 'mime_type' ] = self.output_mime_type
 					if self.aspect_ratio:
-						image_format[ 'aspect_ratio' ] = self.aspect_ratio
+						response_format[ 'aspect_ratio' ] = self.aspect_ratio
 					if self.size:
-						image_format[ 'image_size' ] = self.size
-				response_formats.append( image_format )
-			self.response_format_value = response_formats[ 0 ] if len( response_formats ) == 1 else response_formats
+						response_format[ 'image_size' ] = self.size
+				formats.append( response_format )
+			if len( formats ) == 1:
+				self.response_format_value = formats[ 0 ]
+			
+			else:
+				self.response_format_value = formats
 			return self.response_format_value
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_response_format( self, response_modalities: Optional[ str ]=None, image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None, output_mime_type: Optional[ str ]=None ) -> Union[ Dict[ str, Any ], List[ Dict[ str, Any ] ] ]'
+			exception.method = 'build_response_format( self, **args ) -> Union[ Dict, List ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def build_grounding_tools( self, grounded: bool=False, image_search: bool=False ) -> List[ Dict[ str, Any ] ]:
-		"""Build image grounding tool declarations.
+
+	def build_grounding_tools( self, grounded: bool=False,
+		image_search: bool=False ) -> List[ Dict[ str, Any ] ]:
+		"""Build the image grounding tools.
 
 		Purpose:
-			Creates the Interactions Google Search tool declaration for web grounding and
-			optionally enables Google Image Search when supported by the selected model.
+			Construct a Google Search tool declaration containing the
+			requested web and image search types.
 
 		Args:
-			grounded (bool): Whether Google Web Search grounding is enabled. Defaults to ``False``.
-			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
+			grounded (bool): Enable Google Search web grounding.
+			image_search (bool): Enable Google Image Search grounding.
 
 		Returns:
-			List[Dict[str, Any]]: Interactions tool declarations.
+			List[Dict[str, Any]]: Grounding tool definitions.
 
 		Raises:
-			Error: Raised when grounding-tool construction fails.
+			Error: Raised when grounding tool construction fails.
 		"""
 		try:
-			throw_if( 'grounded', grounded )
-			throw_if( 'image_search', image_search )
-			if grounded and not self.supports_search_grounding( self.model ):
-				raise ValueError( 'Search grounding is unavailable for this model.' )
-			if image_search and not self.supports_image_search( self.model ):
-				raise ValueError( 'Image search is unavailable for this model.' )
 			self.grounded = grounded
 			self.image_search = image_search
 			self.tool_objects = [ ]
-			if not self.grounded and not self.image_search:
-				return self.tool_objects
-
 			search_types: List[ str ] = [ ]
 			if self.grounded:
+				if not self.supports_search_grounding( self.model ):
+					raise ValueError( 'Search grounding is unavailable for this model.' )
 				search_types.append( 'web_search' )
-			
 			if self.image_search:
+				if not self.supports_image_search( self.model ):
+					raise ValueError( 'Image search is unavailable for this model.' )
 				search_types.append( 'image_search' )
-			
-			search_tool: Dict[ str, Any ] = { 'type': 'google_search', }
-			
 			if search_types:
-				search_tool[ 'search_types' ] = search_types
-			
-			self.tool_objects.append( search_tool )
+				self.tool_objects.append(
+					{ 'type': 'google_search', 'search_types': search_types, } )
 			return self.tool_objects
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_grounding_tools( self, grounded: bool=False, image_search: bool=False ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_grounding_tools( self, *args ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def extract_image( self, interaction: interactions.Interaction ) -> Optional[ PIL.Image.Image ]:
-		"""Extract a generated image from an Interaction.
+		"""Extract the generated image.
 
 		Purpose:
-			Reads the SDK ``output_image`` convenience property, decodes its base64 content,
-			and returns an independent Pillow image object.
+			Decode the image returned by Gemini and create an independent
+			Pillow image object.
 
 		Args:
-			interaction (interactions.Interaction): Completed Gemini Interaction.
+			interaction (interactions.Interaction): Completed Gemini interaction.
 
 		Returns:
-			Optional[PIL.Image.Image]: Generated image, or None when no image was returned.
+			Optional[PIL.Image.Image]: Generated image or None.
 
 		Raises:
-			Error: Raised when validation or image extraction fails.
+			Error: Raised when image extraction or decoding fails.
 		"""
 		try:
 			throw_if( 'interaction', interaction )
@@ -2394,39 +2128,34 @@ class Images( Gemini ):
 			self.output_image_content = self.interaction.output_image
 			if self.output_image_content is None:
 				return None
-			
-			output_image_data = self.output_image_content.data
-			if not output_image_data:
+			if not self.output_image_content.data:
 				return None
-			
-			decoded_image = base64.b64decode( output_image_data )
-			with PIL.Image.open( io.BytesIO( decoded_image ) ) as source:
-				return source.copy( )
+			image_bytes = base64.b64decode( self.output_image_content.data )
+			with PIL.Image.open( io.BytesIO( image_bytes ) ) as image:
+				return image.copy( )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'extract_image( self, interaction: interactions.Interaction ) -> Optional[ PIL.Image.Image ]'
+			exception.method = 'extract_image( self, *args ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def extract_text( self, interaction: interactions.Interaction ) -> Optional[ str ]:
-		"""Extract generated text from an Interaction.
+		"""Extract the generated text.
 
 		Purpose:
-			Reads the Interactions SDK ``output_text`` convenience property and returns the
-			normalized text expected by the Jeni image-analysis workflow.
+			Retrieve the text associated with an image analysis or
+			multimodal generation response.
 
 		Args:
-			interaction (interactions.Interaction): Completed Gemini Interaction.
+			interaction (interactions.Interaction): Completed Gemini interaction.
 
 		Returns:
-			Optional[str]: Generated text, or None when no text was returned.
+			Optional[str]: Generated text or None.
 
 		Raises:
-			Error: Raised when validation or text extraction fails.
+			Error: Raised when text extraction fails.
 		"""
 		try:
 			throw_if( 'interaction', interaction )
@@ -2434,295 +2163,227 @@ class Images( Gemini ):
 			self.output_text = ( self.interaction.output_text or '' ).strip( )
 			return self.output_text or None
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'extract_text( self, interaction: interactions.Interaction ) -> Optional[ str ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def capture_metadata( self ) -> None:
-		"""Capture grounding information from the latest Interaction.
+		"""Capture grounding metadata.
 
 		Purpose:
-			Retains the latest Interaction steps and Google Search result metadata for
-			application display and diagnostics.
+			Collect Google Search result steps associated with the most
+			recent image interaction.
 
 		Returns:
-			None: This method updates response state through side effects.
+			None: Updates grounding metadata and source collections.
 
 		Raises:
-			Error: Raised when grounding metadata cannot be captured.
+			Error: Raised when grounding metadata extraction fails.
 		"""
 		try:
 			self.grounding_metadata = None
 			self.grounding_sources = [ ]
-			
 			if self.interaction is None:
 				return
-			
-			steps = self.interaction.steps or [ ]
-			for step in steps:
-				step_type = ( step.type or '' ).strip( )
-				if step_type != 'google_search_result':
-					continue
-				
-				result = step.result
-				self.grounding_sources.append( { 'type': step_type, 'result': result, } )
-			
+			for step in self.interaction.steps or [ ]:
+				if step.type == 'google_search_result':
+					self.grounding_sources.append( { 'type': step.type, 'result': step.result, } )
 			if self.grounding_sources:
 				self.grounding_metadata = self.grounding_sources
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'capture_metadata( self ) -> None'
 			Logger( ).write( exception )
 			raise exception
-	
-	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None, aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> interactions.Interaction:
-		"""Execute an image Interaction.
+
+	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None,
+		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
+		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
+		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
+		image_only: bool=False, grounded: bool=False,
+		image_search: bool=False ) -> interactions.Interaction:
+		"""Execute a Gemini image interaction.
 
 		Purpose:
-			Validates required inputs, creates the Gemini client, builds multimodal input,
-			generation settings, output formats, and grounding tools, submits the request, and
-			captures the response state shared by generation, analysis, and editing workflows.
+			Build and submit a multimodal interaction request and retain
+			the resulting provider response and grounding metadata.
 
 		Args:
-			prompt (str): Image-generation, analysis, or editing instruction.
-			model (str): Gemini image-model identifier.
-			path (Optional[str]): Optional local image path. Defaults to ``None``.
-			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
-			number (int): One result per request. Defaults to one.
-			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
-			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
-			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
-			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
-			instruct (Optional[str]): System instruction text. Defaults to ``None``.
-			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
-			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
-			image_only (bool): Whether image output must be included. Defaults to ``False``.
-			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
-			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
+			prompt (str): Image generation, analysis, or editing instructions.
+			model (str): Gemini image model identifier.
+			path (Optional[str]): Local input image file path.
+			aspect (Optional[str]): Requested output image aspect ratio.
+			number (int): Retained image count setting.
+			temperature (Optional[float]): Retained temperature setting.
+			top_p (Optional[float]): Retained nucleus sampling setting.
+			frequency (Optional[float]): Retained frequency penalty setting.
+			presence (Optional[float]): Retained presence penalty setting.
+			max_tokens (Optional[int]): Maximum number of output tokens.
+			resolution (Optional[str]): Output image resolution.
+			instruct (Optional[str]): System instructions.
+			output_mime_type (Optional[str]): Output image MIME type.
+			response_modalities (Optional[str]): Requested response selection.
+			image_only (bool): Select image output by default.
+			grounded (bool): Enable Google Search web grounding.
+			image_search (bool): Enable Google Image Search grounding.
 
 		Returns:
-			Any: Completed Gemini Interaction.
+			interactions.Interaction: Completed Gemini interaction.
 
 		Raises:
-			Error: Raised when validation, request construction, or provider execution fails.
+			Error: Raised when request construction or execution fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
 			throw_if( 'model', model )
-			if model != model.strip( ):
-				raise ValueError( 'model contains surrounding whitespace.' )
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported image model.' )
-			throw_if( 'number', number )
-			if isinstance( number, bool ):
-				raise ValueError( 'number must be a finite number.' )
-			if number < 0:
-				raise ValueError( 'number must be at least 0.' )
-			if number > 1:
-				raise ValueError( 'number cannot exceed 1.' )
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative token limit.' )
-			throw_if( 'image_only', image_only )
-			throw_if( 'grounded', grounded )
-			throw_if( 'image_search', image_search )
 			self.prompt = prompt
 			self.model = model
+			self.file_path = path
 			self.aspect_ratio = aspect
-			if frequency is not None:
-				throw_if( 'frequency', frequency )
-				if type( frequency ) not in ( int, float ) or frequency != 0:
-					raise ValueError( 'frequency must be zero.' )
-			if presence is not None:
-				throw_if( 'presence', presence )
-				if type( presence ) not in ( int, float ) or presence != 0:
-					raise ValueError( 'presence must be zero.' )
 			self.number = number
+			self.temperature = temperature
+			self.top_p = top_p
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
+			self.max_tokens = max_tokens
+			self.resolution = resolution
 			self.size = resolution
 			self.instructions = instruct
 			self.output_mime_type = output_mime_type
-			if grounded and not self.supports_search_grounding( self.model ):
-				raise ValueError( 'Search grounding is unavailable for this model.' )
-			if image_search and not self.supports_image_search( self.model ):
-				raise ValueError( 'Image search is unavailable for this model.' )
-			throw_if( 'api_key', self.api_key )
-			if self.api_key != self.api_key.strip( ):
-				raise ValueError( 'api_key contains surrounding whitespace.' )
-			if path:
-				throw_if( 'path', path )
-				if not isinstance( path, str ) or path != path.strip( ):
-					raise ValueError( 'Invalid image path.' )
-			self.file_path = path
-			self.input_content = self.build_image_input( prompt=self.prompt, path=self.file_path )
-			self.temperature = temperature
-			self.top_p = top_p
-			self.max_tokens = max_tokens
-			self.generation_config = self.build_generation_config( temperature=self.temperature,
-				top_p=self.top_p, max_tokens=self.max_tokens )
-			
 			self.response_mode = response_modalities
 			self.image_only = image_only
-			self.response_format_value = self.build_response_format(
-				response_modalities=self.response_mode, image_only=self.image_only,
-				aspect=self.aspect_ratio, resolution=self.size,
-				output_mime_type=self.output_mime_type )
-			
 			self.grounded = grounded
 			self.image_search = image_search
-			self.tool_objects = self.build_grounding_tools( grounded=self.grounded,
-				image_search=self.image_search )
-			
-			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
+			self.build_image_input( prompt=self.prompt, path=self.file_path, )
+			self.build_generation_config( temperature=self.temperature, top_p=self.top_p,
+				max_tokens=self.max_tokens, )
+			self.build_response_format( response_modalities=self.response_mode,
+				image_only=self.image_only, aspect=self.aspect_ratio, resolution=self.resolution,
+				output_mime_type=self.output_mime_type, )
+			self.build_grounding_tools( grounded=self.grounded, image_search=self.image_search, )
+			self.client = genai.Client( vertexai=False, api_key=self.api_key,
+				http_options=self.http_options, )
 			self.request = { 'model': self.model, 'input': self.input_content,
 				'response_format': self.response_format_value, 'store': False, }
-			
 			if self.instructions:
 				self.request[ 'system_instruction' ] = self.instructions
-			
 			if self.generation_config:
 				self.request[ 'generation_config' ] = self.generation_config
-			
 			if self.tool_objects:
 				self.request[ 'tools' ] = self.tool_objects
-			
 			self.interaction = self.client.interactions.create( **self.request )
 			self.response = self.interaction
 			self.content_response = self.interaction
 			self.image_response = self.interaction
+			self.output_text = ''
+			self.output_image_content = None
 			self.capture_metadata( )
 			return self.interaction
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None, aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> interactions.Interaction'
+			exception.method = 'execute_interaction( self, **args ) -> interactions.Interaction'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def get_first_image( self ) -> Optional[ PIL.Image.Image ]:
-		"""Return the image from the most recent Interaction.
+		"""Get the generated image.
 
 		Purpose:
-			Preserves the existing Jeni helper contract by extracting the generated image from
-			the latest Interaction.
+			Retrieve the generated image from the most recent interaction.
 
 		Returns:
-			Optional[PIL.Image.Image]: Generated image, or None when unavailable.
+			Optional[PIL.Image.Image]: Generated image or None.
 
 		Raises:
-			Error: Raised when image extraction fails.
+			Error: Raised when image retrieval fails.
 		"""
 		try:
 			if self.interaction is None:
 				return None
-			
+
 			return self.extract_image( self.interaction )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'get_first_image( self ) -> Optional[ PIL.Image.Image ]'
 			Logger( ).write( exception )
 			raise exception
-	
+
 	def get_output_text( self ) -> Optional[ str ]:
-		"""Return text from the most recent Interaction.
+		"""Get the generated text.
 
 		Purpose:
-			Preserves the existing Jeni helper contract by extracting generated text from the
-			latest Interaction.
+			Retrieve the textual output associated with the most recent
+			image interaction.
 
 		Returns:
-			Optional[str]: Generated text, or None when unavailable.
+			Optional[str]: Generated text or None.
 
 		Raises:
-			Error: Raised when text extraction fails.
+			Error: Raised when text retrieval fails.
 		"""
 		try:
 			if self.interaction is None:
 				return None
-			
+
 			return self.extract_text( self.interaction )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
 			exception.method = 'get_output_text( self ) -> Optional[ str ]'
 			Logger( ).write( exception )
 			raise exception
-	
-	def generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
-		"""Generate an image through the Gemini Interactions API.
+
+	def generate( self, prompt: str, model: str='gemini-3.1-flash-image',
+		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
+		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
+		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
+		grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+		"""Generate an image from a text prompt.
 
 		Purpose:
-			Submits a text-to-image Interaction and returns the generated Pillow image expected
-			by the Jeni Image Generation workflow.
+			Submit a text-to-image interaction and return the generated
+			image as a Pillow image object.
 
 		Args:
-			prompt (str): Image-generation instruction.
-			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
-			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
-			number (int): One result per request. Defaults to one.
-			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
-			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
-			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
-			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
-			instruct (Optional[str]): System instruction text. Defaults to ``None``.
-			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
-			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
-			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
-			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
+			prompt (str): Description of the image to generate.
+			model (str): Gemini image model identifier.
+			aspect (Optional[str]): Requested image aspect ratio.
+			number (int): Retained image count setting.
+			temperature (Optional[float]): Retained temperature setting.
+			top_p (Optional[float]): Retained nucleus sampling setting.
+			frequency (Optional[float]): Retained frequency penalty setting.
+			presence (Optional[float]): Retained presence penalty setting.
+			max_tokens (Optional[int]): Maximum generated output token count.
+			resolution (Optional[str]): Requested image resolution.
+			instruct (Optional[str]): System instructions.
+			output_mime_type (Optional[str]): Generated image MIME type.
+			response_modalities (Optional[str]): Requested response selection.
+			grounded (bool): Enable Google Search web grounding.
+			image_search (bool): Enable Google Image Search grounding.
 
 		Returns:
-			Optional[PIL.Image.Image]: Generated image, or None when no image is returned.
+			Optional[PIL.Image.Image]: Generated image or None.
 
 		Raises:
-			Error: Raised when request execution or image extraction fails.
+			Error: Raised when image generation fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
-			if response_modalities is not None and not isinstance( response_modalities, str ):
-				raise TypeError( 'Expected a response modality string.' )
-			if response_modalities and response_modalities.lower( ) not in ( 'image', 'text_and_image' ):
-				raise ValueError( 'Expected a response containing image.' )
-			throw_if( 'model', model )
-			if not isinstance( model, str ) or model != model.strip( ):
-				raise ValueError( 'Invalid model identifier.' )
-			throw_if( 'grounded', grounded )
-			throw_if( 'image_search', image_search )
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative token limit.' )
 			self.prompt = prompt
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported model.' )
 			self.model = model
 			self.aspect_ratio = aspect
 			self.number = number
@@ -2731,85 +2392,71 @@ class Images( Gemini ):
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
+			self.resolution = resolution
 			self.size = resolution
 			self.instructions = instruct
 			self.output_mime_type = output_mime_type
 			self.response_mode = response_modalities
 			self.grounded = grounded
 			self.image_search = image_search
-			self.interaction = self.execute_interaction( prompt=self.prompt, model=self.model, path=None,
-				aspect=self.aspect_ratio, number=self.number, temperature=self.temperature, top_p=self.top_p,
-				frequency=self.frequency_penalty, presence=self.presence_penalty, max_tokens=self.max_tokens,
-				resolution=self.size, instruct=self.instructions, output_mime_type=self.output_mime_type,
-				response_modalities=self.response_mode, image_only=True, grounded=self.grounded,
-				image_search=self.image_search )
-			
+			self.execute_interaction( prompt=self.prompt, model=self.model, path=None,
+				aspect=self.aspect_ratio, number=self.number, temperature=self.temperature,
+				top_p=self.top_p, frequency=self.frequency_penalty, presence=self.presence_penalty,
+				max_tokens=self.max_tokens, resolution=self.resolution, instruct=self.instructions,
+				output_mime_type=self.output_mime_type, response_modalities=self.response_mode,
+				image_only=True, grounded=self.grounded, image_search=self.image_search, )
+
 			return self.extract_image( self.interaction )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = "generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]"
+			exception.method = "generate( self, **args ) -> Optional[ PIL.Image.Image ]"
 			Logger( ).write( exception )
 			raise exception
-	
-	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]:
-		"""Analyze an image through the Gemini Interactions API.
+
+	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image',
+		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
+		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
+		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
+		grounded: bool=False, image_search: bool=False ) -> Optional[ str ]:
+		"""Analyze an existing image.
 
 		Purpose:
-			Submits text and a local image as multimodal Interaction input and returns the
-			generated text expected by the Jeni Image Analysis workflow.
+			Submit an image and accompanying prompt to Gemini and return
+			the generated textual analysis.
 
 		Args:
-			prompt (str): Image-analysis instruction.
-			path (str): Local image path.
-			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
-			aspect (Optional[str]): Aspect-ratio value retained for compatibility. Defaults to ``None``.
-			number (int): One result per request. Defaults to one.
-			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
-			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
-			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
-			resolution (Optional[str]): Leave empty for text interactions. Defaults to ``None``.
-			instruct (Optional[str]): System instruction text. Defaults to ``None``.
-			output_mime_type (Optional[str]): Output MIME type retained for compatibility. Defaults to ``None``.
-			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
-			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
-			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
+			prompt (str): Instructions describing the requested analysis.
+			path (str): Local input image file path.
+			model (str): Gemini image model identifier.
+			aspect (Optional[str]): Requested output image aspect ratio.
+			number (int): Retained image count setting.
+			temperature (Optional[float]): Retained temperature setting.
+			top_p (Optional[float]): Retained nucleus sampling setting.
+			frequency (Optional[float]): Retained frequency penalty setting.
+			presence (Optional[float]): Retained presence penalty setting.
+			max_tokens (Optional[int]): Maximum number of output tokens.
+			resolution (Optional[str]): Requested output image resolution.
+			instruct (Optional[str]): System instructions.
+			output_mime_type (Optional[str]): Output image MIME type.
+			response_modalities (Optional[str]): Requested response selection.
+			grounded (bool): Enable Google Search web grounding.
+			image_search (bool): Enable Google Image Search grounding.
 
 		Returns:
-			Optional[str]: Generated image analysis, or None when no text is returned.
+			Optional[str]: Generated image analysis or None.
 
 		Raises:
-			Error: Raised when request execution or text extraction fails.
+			Error: Raised when image analysis fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
 			throw_if( 'path', path )
-			if path != path.strip( ):
-				raise ValueError( 'path contains surrounding whitespace.' )
-			if response_modalities is not None and not isinstance( response_modalities, str ):
-				raise TypeError( 'Expected a response modality string.' )
-			if response_modalities and response_modalities.lower( ) not in ( 'text', 'text_and_image' ):
-				raise ValueError( 'Expected a response containing text.' )
-			throw_if( 'model', model )
-			if not isinstance( model, str ) or model != model.strip( ):
-				raise ValueError( 'Invalid model identifier.' )
-			throw_if( 'grounded', grounded )
-			throw_if( 'image_search', image_search )
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative token limit.' )
 			self.prompt = prompt
 			self.file_path = path
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported model.' )
 			self.model = model
 			self.aspect_ratio = aspect
 			self.number = number
@@ -2818,85 +2465,71 @@ class Images( Gemini ):
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
+			self.resolution = resolution
 			self.size = resolution
 			self.instructions = instruct
 			self.output_mime_type = output_mime_type
 			self.response_mode = response_modalities
 			self.grounded = grounded
 			self.image_search = image_search
-			self.interaction = self.execute_interaction( prompt=self.prompt, model=self.model,
-				path=self.file_path, aspect=self.aspect_ratio, number=self.number, temperature=self.temperature,
-				top_p=self.top_p, frequency=self.frequency_penalty, presence=self.presence_penalty, max_tokens=self.max_tokens,
-				resolution=self.size, instruct=self.instructions, output_mime_type=self.output_mime_type,
-				response_modalities=self.response_mode or 'text', image_only=False,
-				grounded=self.grounded, image_search=self.image_search )
-			
+			self.execute_interaction( prompt=self.prompt, model=self.model, path=self.file_path,
+				aspect=self.aspect_ratio, number=self.number, temperature=self.temperature,
+				top_p=self.top_p, frequency=self.frequency_penalty, presence=self.presence_penalty,
+				max_tokens=self.max_tokens, resolution=self.resolution, instruct=self.instructions,
+				output_mime_type=self.output_mime_type, response_modalities=self.response_mode,
+				image_only=False, grounded=self.grounded, image_search=self.image_search, )
 			return self.extract_text( self.interaction )
+
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = "analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]"
+			exception.method = "analyze( self, **args ) -> Optional[ str ]"
 			Logger( ).write( exception )
 			raise exception
-	
-	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
-		"""Edit an image through the Gemini Interactions API.
+
+	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image',
+		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
+		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
+		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
+		grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+		"""Edit an existing image.
 
 		Purpose:
-			Submits an editing instruction and local image as multimodal Interaction input and
-			returns the generated Pillow image expected by the Jeni Image Editing workflow.
+			Submit a local image and editing instructions to Gemini and
+			return the resulting image as a Pillow image object.
 
 		Args:
-			prompt (str): Image-editing instruction.
-			path (str): Local source-image path.
-			model (str): Gemini image-model identifier. Defaults to ``'gemini-3.1-flash-image'``.
-			aspect (Optional[str]): Requested output-image aspect ratio. Defaults to ``None``.
-			number (int): One result per request. Defaults to one.
-			temperature (Optional[float]): Sampling temperature from 0 to 2. Defaults to ``None``.
-			top_p (Optional[float]): Top-p sampling value from 0 to 1. Defaults to ``None``.
-			frequency (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			presence (Optional[float]): Reserved for compatibility. Omit or use zero. Defaults to ``None``.
-			max_tokens (Optional[int]): Nonnegative output-token limit. Zero omits the limit. Defaults to ``None``.
-			resolution (Optional[str]): Requested generated-image size. Defaults to ``None``.
-			instruct (Optional[str]): System instruction text. Defaults to ``None``.
-			output_mime_type (Optional[str]): Requested generated-image MIME type. Defaults to ``None``.
-			response_modalities (Optional[str]): Requested response-mode value. Defaults to ``None``.
-			grounded (bool): Whether Google Search grounding is enabled. Defaults to ``False``.
-			image_search (bool): Whether Google Image Search grounding is enabled. Defaults to ``False``.
+			prompt (str): Instructions describing the requested image edits.
+			path (str): Local input image file path.
+			model (str): Gemini image model identifier.
+			aspect (Optional[str]): Requested output image aspect ratio.
+			number (int): Retained image count setting.
+			temperature (Optional[float]): Retained temperature setting.
+			top_p (Optional[float]): Retained nucleus sampling setting.
+			frequency (Optional[float]): Retained frequency penalty setting.
+			presence (Optional[float]): Retained presence penalty setting.
+			max_tokens (Optional[int]): Maximum number of output tokens.
+			resolution (Optional[str]): Requested output image resolution.
+			instruct (Optional[str]): System instructions.
+			output_mime_type (Optional[str]): Generated image MIME type.
+			response_modalities (Optional[str]): Requested response selection.
+			grounded (bool): Enable Google Search web grounding.
+			image_search (bool): Enable Google Image Search grounding.
 
 		Returns:
-			Optional[PIL.Image.Image]: Edited image, or None when no image is returned.
+			Optional[PIL.Image.Image]: Edited image or None.
 
 		Raises:
-			Error: Raised when request execution or image extraction fails.
+			Error: Raised when image editing fails.
 		"""
 		try:
 			throw_if( 'prompt', prompt )
 			throw_if( 'path', path )
-			if path != path.strip( ):
-				raise ValueError( 'path contains surrounding whitespace.' )
-			if response_modalities is not None and not isinstance( response_modalities, str ):
-				raise TypeError( 'Expected a response modality string.' )
-			if response_modalities and response_modalities.lower( ) not in ( 'image', 'text_and_image' ):
-				raise ValueError( 'Expected a response containing image.' )
-			throw_if( 'model', model )
-			if not isinstance( model, str ) or model != model.strip( ):
-				raise ValueError( 'Invalid model identifier.' )
-			throw_if( 'grounded', grounded )
-			throw_if( 'image_search', image_search )
-			if temperature is not None and ( type( temperature ) not in ( int, float ) or not 0 <= temperature <= 2 ):
-				raise ValueError( 'Temperature must be between 0 and 2.' )
-			if top_p is not None and ( type( top_p ) not in ( int, float ) or not 0 <= top_p <= 1 ):
-				raise ValueError( 'Top P must be between 0 and 1.' )
-			if max_tokens is not None and ( type( max_tokens ) is not int or max_tokens < 0 ):
-				raise ValueError( 'Expected a nonnegative token limit.' )
 			self.prompt = prompt
 			self.file_path = path
-			if model not in self.model_options:
-				raise ValueError( 'Unsupported model.' )
 			self.model = model
 			self.aspect_ratio = aspect
 			self.number = number
@@ -2905,27 +2538,26 @@ class Images( Gemini ):
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.max_tokens = max_tokens
+			self.resolution = resolution
 			self.size = resolution
 			self.instructions = instruct
 			self.output_mime_type = output_mime_type
 			self.response_mode = response_modalities
 			self.grounded = grounded
 			self.image_search = image_search
-			self.interaction = self.execute_interaction( prompt=self.prompt, model=self.model,
-				path=self.file_path, aspect=self.aspect_ratio, number=self.number, temperature=self.temperature,
-				top_p=self.top_p, frequency=self.frequency_penalty, presence=self.presence_penalty, max_tokens=self.max_tokens,
-				resolution=self.size, instruct=self.instructions, output_mime_type=self.output_mime_type,
-				response_modalities=self.response_mode or 'image', image_only=True,
-				grounded=self.grounded, image_search=self.image_search )
-			
+			self.execute_interaction( prompt=self.prompt, model=self.model, path=self.file_path,
+				aspect=self.aspect_ratio, number=self.number, temperature=self.temperature,
+				top_p=self.top_p, frequency=self.frequency_penalty, presence=self.presence_penalty,
+				max_tokens=self.max_tokens, resolution=self.resolution, instruct=self.instructions,
+				output_mime_type=self.output_mime_type, response_modalities=self.response_mode,
+				image_only=True, grounded=self.grounded, image_search=self.image_search, )
+
 			return self.extract_image( self.interaction )
 		except Exception as e:
-			if isinstance( e, Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = "edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]"
+			exception.method = "edit( self, **args ) -> Optional[ PIL.Image.Image ]"
 			Logger( ).write( exception )
 			raise exception
 
@@ -3717,6 +3349,7 @@ class TTS( Gemini ):
 			exception.method = "create_speech( self, text: str, filepath: Optional[ str ]=None, model: str='gemini-3.8-flash-tts', format: str='audio/wav', speed: Optional[ float ]=None, voice: Optional[ str ]=None, frequency: Optional[ float ]=None, presense: Optional[ float ]=None, max_tokens: Optional[ int ]=None, instruct: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None ) -> Union[ bytes, str ]"
 			Logger( ).write( exception )
 			raise exception
+
 class Transcription( Gemini ):
 	"""Gemini audio-transcription wrapper.
 
@@ -5573,7 +5206,11 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-	def search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str:
+	def search_maps( self, prompt: str, model: str='gemini-3.6-flash',
+		temperature: Optional[ float ]=None, top_p: Optional[ float ]=None,
+		frequency: Optional[ float ]=None, presence: Optional[ float ]=None,
+		max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None,
+		instruct: Optional[ str ]=None ) -> str:
 		"""Generate a Google Maps-grounded response.
 
 		Purpose:
