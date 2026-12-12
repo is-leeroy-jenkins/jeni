@@ -83,7 +83,7 @@ def throw_if( name: str, value: object ) -> None:
 		None: The argument is unchanged.
 
 	Raises:
-		ValueError: The argument is missing, blank or empty.
+		ValueError: The argument is missing, blank, empty or outside the allowed dimension range.
 		TypeError: The argument has an incompatible type.
 	"""
 	if value is None:
@@ -93,6 +93,10 @@ def throw_if( name: str, value: object ) -> None:
 	if isinstance( value, (list, tuple, dict, set, bytes) ) and not value:
 		raise ValueError( f'{name} cannot be empty.' )
 
+	if name == 'dimensions':
+		if type( value ) is not int or ( value != 0 and not 128 <= value <= 3072 ):
+			raise ValueError( 'Dimensions must be 0 (default) or an integer from 128 to 3072.' )
+		return
 	if name in ( 'api_key', 'bucket', 'chunk', 'content', 'default_type', 'file_id', 'file_uri', 'filepath',
 		'image_path', 'instruct', 'message text', 'model', 'name', 'path', 'prompt', 'speech text',
 		'stop sequence', 'store_id', 'target_language', 'tool_type', 'type', 'url', 'voice' ):
@@ -3036,8 +3040,7 @@ class Embeddings( Gemini ):
 		"""Normalize the requested output dimensionality.
 
 		Purpose:
-			Converts a zero-valued UI selection into an omitted provider setting and validates
-			positive dimensionality values against the range exposed by the application.
+			Stores the requested size unchanged and returns None for the model default.
 
 		Args:
 			dimensions (int): Output size from 128 to 3072, or 0 for the model default.
@@ -3050,10 +3053,8 @@ class Embeddings( Gemini ):
 		"""
 		try:
 			throw_if( 'dimensions', dimensions )
-			if type( dimensions ) is not int or (dimensions != 0 and not 128 <= dimensions <= 3072):
-				raise ValueError( 'Dimensions must be 0 (default) or an integer from 128 to 3072.' )
-			self.dimensions = dimensions or None
-			return self.dimensions
+			self.dimensions = dimensions
+			return self.dimensions or None
 		except Exception as e:
 			if isinstance( e, Error ):
 				raise
@@ -3123,14 +3124,12 @@ class Embeddings( Gemini ):
 			if not isinstance( title, str ) or (title and task_type != 'RETRIEVAL_DOCUMENT'):
 				raise ValueError( 'A title requires a retrieval document.' )
 			throw_if( 'dimensions', dimensions )
-			if type( dimensions ) is not int or ( dimensions and not 128 <= dimensions <= 3072 ):
-				raise ValueError( 'Dimensions must be 0 or an integer from 128 to 3072.' )
-			self.dimensions = dimensions or None
+			self.dimensions = dimensions
 			self.model = model
 			self.task_type = task_type
 			self.title = title
 			self.config_values = { }
-			if self.dimensions is not None:
+			if self.dimensions:
 				self.config_values[ 'output_dimensionality' ] = self.dimensions
 			
 			if self.model == 'gemini-embedding-001' and self.task_type:
@@ -3224,8 +3223,6 @@ class Embeddings( Gemini ):
 			if not isinstance( title, str ) or ( title and task_type != 'RETRIEVAL_DOCUMENT' ):
 				raise ValueError( 'A title requires a retrieval document.' )
 			throw_if( 'dimensions', dimensions )
-			if type( dimensions ) is not int or ( dimensions and not 128 <= dimensions <= 3072 ):
-				raise ValueError( 'Dimensions must be 0 or an integer from 128 to 3072.' )
 			
 			self.normalize_contents( text )
 			self.encoding_format = encoding_format
