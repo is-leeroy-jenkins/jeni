@@ -55,13 +55,7 @@ ___
 <table>
 <tr>
 
-<!-- AZURE -->
-<td align="center">
-<img width="190" height="1" alt=""><br>
-<a href="https://jeni.grayrock-3f318ce3.eastus.azurecontainerapps.io">
-<img src="https://img.shields.io/badge/Docker-App-2496ED?logo=docker&logoColor=white" alt="Docker App">
-</a>
-</td>
+
 
 <!-- STREAMLIT -->
 <td align="center">
@@ -71,13 +65,6 @@ ___
 </a>
 </td>
 
-<!-- GEMINI -->
-<td align="center">
-<img width="190" height="1" alt=""><br>
-<a href="https://jeni-py.ai.studio/">
-<img src="https://img.shields.io/badge/Gemini-App-4285F4?logo=googlegemini&logoColor=white" alt="Gemini App">
-</a>
-</td>
 
 <!-- DATABRICKS -->
 <td align="center">
