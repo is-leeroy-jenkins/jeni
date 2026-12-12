@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from html import escape
 from pathlib import Path
 import os
 import sqlite3
@@ -1334,17 +1335,20 @@ def init_state( ) -> None:
 		'docqna_system_instructions', 'text_system_instructions'):
 		st.session_state.setdefault( k, "" )
 
-def reset_state( ) -> None:
-	"""Reset state.
-    
-    Purpose:
-        Resets application state for the reset state operation. The function clears selected
-        Streamlit session-state values so the related workflow can start from a clean baseline.
-    """
-	st.session_state.chat_history = [ ]
-	st.session_state.last_answer = ''
-	st.session_state.last_sources = [ ]
-	st.session_state.last_analysis = { 'tables': [ ], 'files': [ ], 'text': [ ], }
+def reset_state( *keys: str ) -> None:
+	"""Reset only the controls owned by the selected group.
+
+	Purpose:
+		Remove widget and derived values before Streamlit rebuilds the controls.
+
+	Args:
+		keys: Session keys for one settings group.
+
+	Returns:
+		None. Unrelated controls and conversation state are preserved.
+	"""
+	for key in keys:
+		st.session_state.pop( key, None )
 
 def normalize( obj ):
 	"""Normalize.
@@ -4485,7 +4489,7 @@ if mode == 'Text':
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
 			def reset_text_model_settings( ) -> None:
 				for key in [ 'text_model', 'text_reasoning', 'text_modalities',
-					'text_media_resolution', 'text_number', 'thinking_level' ]:
+					'text_media_resolution', 'text_number' ]:
 					if key in st.session_state:
 						del st.session_state[ key ]
 			
@@ -4497,7 +4501,7 @@ if mode == 'Text':
 			
 			def reset_text_grounding_settings( ) -> None:
 				for key in [ 'text_google_grounding', 'text_urls_input', 'text_max_urls',
-					'text_tools', 'text_urls', 'selected_filestore_id', 'selected_filestore_label',
+					'text_tools', 'text_urls',
 					'text_file_search_store_names', 'text_file_search_store_select' ]:
 					if key in st.session_state:
 						del st.session_state[ key ]
@@ -4912,7 +4916,8 @@ elif mode == 'Images':
 		Returns:
 			None: This function updates Streamlit session state through side effects.
 		"""
-		for key in [ 'image_mode', 'image_model', 'image_top_percent', 'image_temperature' ]:
+		for key in [ 'image_mode', 'image_model', 'image_top_percent', 'image_temperature',
+			'image_generation_pending', 'image_analysis_pending', 'image_editing_pending' ]:
 			st.session_state.pop( key, None )
 	
 	def reset_image_response_settings( ) -> None:
@@ -4991,21 +4996,18 @@ elif mode == 'Images':
 				
 				with llm_c3:
 					st.slider( disabled=True, label='Top-P', key='image_top_percent',
-						value=float( st.session_state.get( 'image_top_percent', 0.0 ) ),
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TOP_P )
 					
 					image_top_percent = st.session_state.get( 'image_top_percent', 0.0 )
 				
 				with llm_c4:
 					st.slider( disabled=True, label='Temperature', key='image_temperature',
-						value=float( st.session_state.get( 'image_temperature', 0.0 ) ),
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TEMPERATURE )
 					
 					image_temperature = st.session_state.get( 'image_temperature', 0.0 )
 				
-				if st.button( label='Reset', key='image_model_reset', width='stretch', icon='🔄' ):
-					reset_image_model_settings( )
-					st.rerun( )
+				st.button( label='Reset', key='image_model_reset', width='stretch', icon='🔄',
+					on_click=reset_image_model_settings )
 			
 			# ------- Response Settings ------------
 			with st.expander( label='Response Settings', icon='↔️', expanded=False,
@@ -5015,14 +5017,14 @@ elif mode == 'Images':
 				
 				with resp_c1:
 					st.slider( label='Max Output Tokens', min_value=0, max_value=100000,
-						value=int( st.session_state.get( 'image_max_tokens', 0 ) ), step=1000,
+						step=1000,
 						help=cfg.MAX_OUTPUT_TOKENS, key='image_max_tokens' )
 					
 					image_max_tokens = st.session_state.get( 'image_max_tokens', 0 )
 				
 				with resp_c2:
 					st.slider( label='Candidates', min_value=1, max_value=8,
-						value=int( st.session_state.get( 'image_number', 1 ) ), step=1,
+						step=1,
 						help='Interactions returns one candidate.',
 						disabled=True, key='image_number' )
 					
@@ -5061,10 +5063,8 @@ elif mode == 'Images':
 					
 					image_mime_type = st.session_state.get( 'image_mime_type', '' )
 				
-				if st.button( label='Reset', key='image_response_reset', width='stretch',
-						icon='🔄' ):
-					reset_image_response_settings( )
-					st.rerun( )
+				st.button( label='Reset', key='image_response_reset', width='stretch', icon='🔄',
+					on_click=reset_image_response_settings )
 			
 			# ------- Visual Settings ------------
 			with st.expander( label='Visual Settings', icon='👁️', expanded=False,
@@ -5141,10 +5141,8 @@ elif mode == 'Images':
 				
 				sync_image_tools( )
 				
-				if st.button( label='Reset', key='image_visual_reset', width='stretch',
-						icon='🔄' ):
-					reset_image_visual_settings( )
-					st.rerun( )
+				st.button( label='Reset', key='image_visual_reset', width='stretch', icon='🔄',
+					on_click=reset_image_visual_settings )
 		
 		# ------------------------------------------------------------------
 		# Expander - System Instructions
@@ -5483,6 +5481,7 @@ elif mode == 'Audio':
 			st.session_state[ 'audio_context' ] = [ ]
 			st.session_state[ 'audio_input' ] = ''
 			st.session_state[ 'audio_chat_instruction' ] = ''
+			st.session_state.pop( 'audio_tts_prompt', None )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
@@ -5505,6 +5504,9 @@ elif mode == 'Audio':
 			st.session_state[ 'audio_output' ] = ''
 			st.session_state[ 'audio_output_bytes' ] = None
 			st.session_state[ 'audio_file' ] = ''
+			reset_state( 'audio_output_display', 'audio_uploaded_result_Transcribe',
+				'audio_uploaded_result_Translate', 'audio_recorded_result_Transcribe',
+				'audio_recorded_result_Translate' )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
@@ -6135,8 +6137,9 @@ elif mode == 'Embedding':
 			None: This function updates Streamlit session state through side effects.
 		"""
 		for key in [ 'embedding_model', 'embeddings_dimensions', 'embeddings_encoding_format',
-			'embeddings_input_text', 'embeddings_overlap_amount', 'embeddings_chunk_size' ]:
+			'embeddings_overlap_amount', 'embeddings_chunk_size' ]:
 			st.session_state.pop( key, None )
+		reset_embedding_results( )
 	
 	def reset_embedding_results( ) -> None:
 		"""Reset Embeddings Mode results.
@@ -6149,7 +6152,7 @@ elif mode == 'Embedding':
 			None: This function updates Streamlit session state through side effects.
 		"""
 		for key in [ 'embeddings', 'embeddings_chunks', 'embeddings_df', 'embeddings_input_text',
-			'embedding_metrics' ]:
+			'embedding_metrics', 'embedding_vectors' ]:
 			st.session_state.pop( key, None )
 	
 	# ------------------------------------------------------------------
@@ -6195,7 +6198,6 @@ elif mode == 'Embedding':
 			with emb_c4:
 				st.slider( label='Chunk Size', min_value=0, max_value=2000, step=50,
 					key='embeddings_chunk_size',
-					value=int( st.session_state.get( 'embeddings_chunk_size', 0 ) ),
 					help='Maximum tokens per chunk. Zero embeds the complete text.' )
 				
 				embeddings_chunk_size = st.session_state.get( 'embeddings_chunk_size', 0 )
@@ -6214,9 +6216,8 @@ elif mode == 'Embedding':
 				embeddings_overlap_amount = st.session_state.get( 'embeddings_overlap_amount', 0 )
 			
 			# ---------  Reset --------
-			if st.button( label='Reset', key='embedding_reset', width='stretch', icon='🔄' ):
-				reset_embedding_configuration( )
-				st.rerun( )
+			st.button( label='Reset', key='embedding_reset', width='stretch', icon='🔄',
+				on_click=reset_embedding_configuration )
 		
 		# ------------------------------------------------------------------
 		# Main UI — Embedding execution
@@ -6294,9 +6295,8 @@ elif mode == 'Embedding':
 							st.error( f'Embedding failed: {exception.info}' )
 		
 		with btn_right:
-			if st.button( 'Reset', width='stretch', key='input_text_reset', icon='🔄' ):
-				reset_embedding_results( )
-				st.rerun( )
+			st.button( label='Reset', key='input_text_reset', width='stretch', icon='🔄',
+				on_click=reset_embedding_results )
 		
 		st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
 		
@@ -6455,14 +6455,9 @@ elif mode == 'Document Q&A':
 					media_resolution = st.session_state[ 'docqna_media_resolution' ]
 				
 				# ---------- Reset Settings ------------
-				if st.button( label='Reset', key='docqna_model_reset', width='stretch',
-						icon='🔄' ):
-					for key in [ 'docqna_model', 'docqna_include', 'docqna_domains',
-						'docqna_reasoning', 'docqna_media_resolution' ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='docqna_model_reset', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'docqna_model', 'docqna_include', 'docqna_domains',
+						'docqna_domains_input', 'docqna_reasoning', 'docqna_media_resolution' ) )
 			
 			# -------- Inference Settings ----------
 			with st.expander( label='Inference Settings', icon='🎚️', expanded=False,
@@ -6473,7 +6468,6 @@ elif mode == 'Document Q&A':
 				# ---------- Top-P ------------
 				with prm_c1:
 					set_docqna_top_p = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
-						value=float( st.session_state.get( 'docqna_top_percent', 0.0 ) ),
 						step=0.01,
 						help=cfg.TOP_P, key='docqna_top_percent' )
 					
@@ -6483,7 +6477,6 @@ elif mode == 'Document Q&A':
 				with prm_c2:
 					set_docqna_freq = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0,
-						value=float( st.session_state.get( 'docqna_frequency_penalty', 0.0 ) ),
 						step=0.01, help=cfg.FREQUENCY_PENALTY, disabled=True, key='docqna_frequency_penalty' )
 					
 					docqna_fequency = st.session_state[ 'docqna_frequency_penalty' ]
@@ -6492,7 +6485,6 @@ elif mode == 'Document Q&A':
 				with prm_c3:
 					set_docqna_presence = st.slider( label='Presense Penalty', min_value=-2.0,
 						max_value=2.0,
-						value=float( st.session_state.get( 'docqna_presence_penalty', 0.0 ) ),
 						step=0.01, help=cfg.PRESENCE_PENALTY, disabled=True, key='docqna_presence_penalty' )
 					
 					docqna_presence = st.session_state[ 'docqna_presence_penalty' ]
@@ -6501,7 +6493,6 @@ elif mode == 'Document Q&A':
 				with prm_c4:
 					set_docqna_temperature = st.slider( disabled=True, label='Temperature', min_value=0.0,
 						max_value=1.0,
-						value=float( st.session_state.get( 'docqna_temperature', 0.0 ) ),
 						step=0.01,
 						help=cfg.TEMPERATURE, key='docqna_temperature' )
 					
@@ -6510,20 +6501,15 @@ elif mode == 'Document Q&A':
 				# ---------- Top-K ------------
 				with prm_c5:
 					set_docqna_topk = st.slider( label='Top K', min_value=0, max_value=20,
-						value=int( st.session_state.get( 'docqna_top_k', 0 ) ), step=1,
+						step=1,
 						help=cfg.TOP_K, disabled=True, key='docqna_top_k' )
 					
 					docqna_top_k = st.session_state[ 'docqna_top_k' ]
 				
 				# ---------- Reset Settings ------------
-				if st.button( label='Reset', key='docqna_inference_reset', width='stretch',
-						icon='🔄' ):
-					for key in [ 'docqna_top_percent', 'docqna_frequency_penalty',
-						'docqna_presence_penalty', 'docqna_temperature', 'docqna_top_k', ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='docqna_inference_reset', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'docqna_top_percent', 'docqna_frequency_penalty', 'docqna_presence_penalty',
+						'docqna_temperature', 'docqna_top_k' ) )
 			
 			# -------- Tool Settings ----------
 			with st.expander( label='Tool Settings', icon='🛠️', expanded=False, width='stretch' ):
@@ -6533,7 +6519,7 @@ elif mode == 'Document Q&A':
 				# ---------- Number/Candidates ------------
 				with tool_c1:
 					set_docqna_number = st.slider( label='Candidates', min_value=0, max_value=50,
-						value=int( st.session_state.get( 'docqna_number', 0 ) ), step=1,
+						step=1,
 						help='Optional. Upper limit on the responses returned by the model',
 						disabled=True, key='docqna_number' )
 					
@@ -6543,7 +6529,7 @@ elif mode == 'Document Q&A':
 				with tool_c2:
 					set_docqna_calls = st.slider( disabled=True, label='Max Tool Calls', min_value=0,
 						max_value=10,
-						value=int( st.session_state.get( 'docqna_max_calls', 0 ) ), step=1,
+						step=1,
 						help=cfg.MAX_TOOL_CALLS, key='docqna_max_calls' )
 					
 					docqna_max_calls = st.session_state[ 'docqna_max_calls' ]
@@ -6578,14 +6564,9 @@ elif mode == 'Document Q&A':
 					docqna_modalities = st.session_state[ 'docqna_modalities' ]
 				
 				# ---------- Reset Settings ------------
-				if st.button( label='Reset', key='docqna_tools_reset', width='stretch',
-						icon='🔄' ):
-					for key in [ 'docqna_parallel_tools', 'docqna_tool_choice', 'docqna_number',
-						'docqna_tools', 'docqna_max_calls', 'docqna_modalities' ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='docqna_tools_reset', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'docqna_parallel_tools', 'docqna_tool_choice', 'docqna_number',
+						'docqna_tools', 'docqna_max_calls', 'docqna_modalities' ) )
 			
 			# -------- Respose Settings ----------
 			with st.expander( label='Response Settings', icon='↔️', expanded=False,
@@ -6624,23 +6605,15 @@ elif mode == 'Document Q&A':
 				with resp_c5:
 					set_docqna_tokens = st.slider( label='Max Tokens', min_value=0,
 						max_value=100000,
-						value=int( st.session_state.get( 'docqna_max_tokens', 0 ) ), step=500,
+						step=500,
 						help=cfg.MAX_OUTPUT_TOKENS, key='docqna_max_tokens' )
 					
 					docqna_tokens = st.session_state[ 'docqna_max_tokens' ]
 				
 				# ---------- Reset Settings ------------
-				if st.button( label='Reset', key='docqna_response_reset', width='stretch',
-						icon='🔄' ):
-					for key in [ 'docqna_stream', 'docqna_store', 'docqna_background',
-						'docqna_stops', 'docqna_max_tokens' ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					# If using separated UI key for stops
-					if 'docqna_stops_input' in st.session_state:
-						del st.session_state[ 'docqna_stops_input' ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='docqna_response_reset', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'docqna_stream', 'docqna_store', 'docqna_background',
+						'docqna_stops', 'docqna_max_tokens' ) )
 		
 		# ------------------------------------------------------------------
 		# Expander - System Instructions
@@ -6853,13 +6826,9 @@ elif mode == 'Files':
 					files_fequency = st.session_state[ 'files_frequency_penalty' ]
 				
 				# ---------- Reset Model ------------
-				if st.button( label='Reset', key='reset_files_model', width='stretch', icon='🔄' ):
-					for key in [ 'files_model', 'files_temperature', 'files_presence_penalty',
-						'files_reasoning', 'files_top_percent', 'files_frequency_penalty' ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='reset_files_model', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'files_model', 'files_temperature', 'files_presence_penalty',
+						'files_reasoning', 'files_top_percent', 'files_frequency_penalty' ) )
 			
 			# -------- Tool Settings ----------
 			with st.expander( label='Tool Settings', icon='🛠️', expanded=False, width='stretch' ):
@@ -6869,7 +6838,7 @@ elif mode == 'Files':
 				# ---------- Max Calls ------------
 				with tool_c1:
 					set_files_calls = st.slider( disabled=True, label='Max Calls', min_value=0, max_value=10,
-						value=int( st.session_state.get( 'files_max_calls', 0 ) ), step=1,
+						step=1,
 						help=cfg.MAX_TOOL_CALLS, key='files_max_calls' )
 					
 					files_max_calls = set_files_calls
@@ -6933,7 +6902,7 @@ elif mode == 'Files':
 				# ---------- Number ------------
 				with resp_c1:
 					set_files_number = st.slider( label='Number', min_value=0, max_value=50,
-						value=int( st.session_state.get( 'files_number', 0 ) ), step=1,
+						step=1,
 						help='Optional. Upper limit on the responses returned by the model',
 						disabled=True, key='files_number' )
 					
@@ -6956,7 +6925,7 @@ elif mode == 'Files':
 				with resp_c4:
 					set_files_tokens = st.slider( label='Max Tokens', min_value=0,
 						max_value=100000,
-						value=int( st.session_state.get( 'files_max_tokens', 0 ) ), step=500,
+						step=500,
 						help=cfg.MAX_OUTPUT_TOKENS, key='files_max_tokens' )
 					
 					files_tokens = st.session_state[ 'files_max_tokens' ]
@@ -6985,14 +6954,10 @@ elif mode == 'Files':
 					st.session_state[ 'files_stops' ] = files_stops
 				
 				# ---------- Reset Reponse ------------
-				if st.button( label='Reset', key='reset_files_response', width='stretch',
-						icon='🔄' ):
-					for key in [ 'files_stream', 'files_store', 'files_number', 'files_stops', 'files_stops_input',
-						'files_tools', 'files_max_tokens', 'files_modalities' ]:
-						if key in st.session_state:
-							del st.session_state[ key ]
-					
-					st.rerun( )
+				st.button( label='Reset', key='reset_files_response', width='stretch', icon='🔄',
+					on_click=reset_state, args=( 'files_stream', 'files_store', 'files_number',
+						'files_stops', 'files_stops_input', 'files_max_tokens',
+						'files_modalities' ) )
 		
 		# ------------------------------------------------------------------
 		# Expander — Files System Instructions
@@ -7089,9 +7054,8 @@ elif mode == 'Files':
 			st.rerun( )
 		
 		# --------  Reset Button
-		if st.button( 'Clear Messages', icon='🧹' ):
-			reset_state( )
-			st.rerun( )
+		st.button( 'Clear Messages', icon='🧹', key='files_clear_messages',
+			on_click=reset_state, args=( 'files_messages', ) )
 
 # ======================================================================================
 # FILE SEARCH MODE
@@ -7405,7 +7369,6 @@ elif mode == 'File Search Stores':
 				
 				with model_c3:
 					stores_number = st.slider( label='Candidates', min_value=1, max_value=8,
-						value=max( 1, int( st.session_state.get( 'stores_number', 1 ) or 1 ) ),
 						step=1, disabled=True, key='stores_number',
 						help=('Maximum number of candidate responses requested '
 						      'from the model.') )
@@ -7513,6 +7476,8 @@ elif mode == 'File Search Stores':
 			
 			store_lookup = { identifier: name for name, identifier in store_options }
 			store_ids = list( store_lookup.keys( ) )
+			if not store_ids:
+				reset_state( 'stores_id', 'stores_selected_label' )
 			
 			# ------------------------------------------------------------------
 			# Expander — Retrieve File Search Stores
@@ -7527,10 +7492,8 @@ elif mode == 'File Search Stores':
 							'stores_id' ) in store_ids else None), key='stores_store_selector',
 						placeholder='Options' )
 					
-					if selected_store_id:
-						st.session_state[ 'stores_id' ] = (selected_store_id)
-						st.session_state[ 'stores_selected_label' ] = (
-							store_lookup.get( selected_store_id, selected_store_id ))
+					st.session_state[ 'stores_id' ] = selected_store_id or ''
+					st.session_state[ 'stores_selected_label' ] = store_lookup.get( selected_store_id, '' )
 					
 					store_action_c1, store_action_c2 = st.columns( [ 0.50, 0.50 ] )
 					with store_action_c1:
@@ -8023,7 +7986,6 @@ elif mode == 'Google Cloud Buckets':
 				
 				with model_c3:
 					bucket_number = st.slider( label='Candidates', min_value=1, max_value=8,
-						value=max( 1, int( st.session_state.get( 'bucket_number', 1 ) or 1 ) ),
 						step=1, disabled=True, key='bucket_number', help='Maximum number of candidate '
 						                                  'responses.' )
 				
@@ -8134,6 +8096,8 @@ elif mode == 'Google Cloud Buckets':
 			
 			bucket_lookup = { identifier: name for name, identifier in bucket_options }
 			bucket_ids = list( bucket_lookup.keys( ) )
+			if not bucket_ids:
+				reset_state( 'bucket_id', 'bucket_selected_label' )
 			# ----------------------------------------------------------
 			# Expander — Retrieve Bucket
 			# ----------------------------------------------------------
@@ -8147,10 +8111,8 @@ elif mode == 'Google Cloud Buckets':
 							'bucket_id' ) in bucket_ids else None), key='bucket_selector',
 						placeholder='Options' )
 					
-					if selected_bucket_id:
-						st.session_state[ 'bucket_id' ] = (selected_bucket_id)
-						st.session_state[ 'bucket_selected_label' ] = bucket_lookup.get(
-							selected_bucket_id, selected_bucket_id )
+					st.session_state[ 'bucket_id' ] = selected_bucket_id or ''
+					st.session_state[ 'bucket_selected_label' ] = bucket_lookup.get( selected_bucket_id, '' )
 					
 					action_c1, action_c2 = st.columns( [ 0.50, 0.50 ] )
 					with action_c1:
@@ -8325,12 +8287,24 @@ elif mode == 'Prompt Engineering':
 		st.session_state.setdefault( key, value )
 	
 	def reset_prompt_selection( ) -> None:
+		"""Clear the prompt editor.
+
+		Purpose:
+			Release the previous table selection before rendering the editor.
+
+		Returns:
+			None. Search filters and the current page are preserved.
+		"""
+		st.session_state[ 'pe_revision' ] = st.session_state.get( 'pe_revision', 0 ) + 1
 		st.session_state[ 'pe_selected_id' ] = None
 		st.session_state[ 'pe_title' ] = ''
 		st.session_state[ 'pe_name' ] = ''
 		st.session_state[ 'pe_category' ] = ''
 		st.session_state[ 'pe_text' ] = ''
 	
+	if st.session_state.pop( 'pe_reset_pending', False ):
+		reset_prompt_selection( )
+
 	def load_prompt_for_editing( prompt_id: int ) -> None:
 		record = fetch_prompt_by_id( prompt_id )
 		if record is None:
@@ -8391,7 +8365,8 @@ elif mode == 'Prompt Engineering':
 				'Title': row[ 1 ], 'Name': row[ 2 ], 'Category': row[ 3 ], 'Text': row[ 4 ], } for
 			row in rows ] )
 		edited = st.data_editor( df, hide_index=True, use_container_width=True,
-			disabled=[ 'ID', 'Title', 'Name', 'Category', 'Text' ], key='prompt_table' )
+			disabled=[ 'ID', 'Title', 'Name', 'Category', 'Text' ],
+			key=f"prompt_table_{st.session_state.get( 'pe_revision', 0 )}" )
 		if isinstance( edited, pd.DataFrame ) and not edited.empty:
 			selected = edited.loc[ edited[ 'Selected' ] == True ]
 			if len( selected ) == 1:
@@ -8442,7 +8417,7 @@ elif mode == 'Prompt Engineering':
 							update_prompt( int( st.session_state.pe_selected_id ), payload )
 						else:
 							insert_prompt( payload )
-						reset_prompt_selection( )
+						st.session_state[ 'pe_reset_pending' ] = True
 						st.rerun( )
 					except Exception as e:
 						st.error( f'Save failed: {e}' )
@@ -8450,7 +8425,7 @@ elif mode == 'Prompt Engineering':
 				if st.button( 'Delete', disabled=not bool( st.session_state.pe_selected_id ),
 						key='pe_delete', width='stretch' ):
 					delete_prompt( int( st.session_state.pe_selected_id ) )
-					reset_prompt_selection( )
+					st.session_state[ 'pe_reset_pending' ] = True
 					st.rerun( )
 			with b3:
 				st.button( '🧹 Clear Selection', on_click=reset_prompt_selection, key='pe_clear',
@@ -9052,300 +9027,115 @@ st.markdown( """
 # ======================================================================================
 # FOOTER RENDERING
 # ======================================================================================
-_mode_to_model_key = { 'Text': 'text_model', 'Images': 'image_model', 'Audio': 'audio_model',
+model_keys = { 'Text': 'text_model', 'Images': 'image_model', 'Audio': 'audio_model',
 	'Embedding': 'embedding_model', 'Document Q&A': 'docqna_model', 'Files': 'files_model',
-	'File Search Stores': 'stores_model', 'Google Cloud Buckets': 'bucket_model',
-	'Prompt Engineering': 'text_model', 'Data Management': 'text_model' }
-
-provider_val = st.session_state.get( 'provider', 'Gemini' )
-mode_val = mode or '—'
-model_key = _mode_to_model_key.get( mode )
+	'File Search Stores': 'stores_model', 'Google Cloud Buckets': 'bucket_model' }
+provider_val = escape( st.session_state.get( 'provider' ) or 'Gemini' )
+mode_val = escape( mode or '—' )
+model_key = model_keys.get( mode )
 active_model = st.session_state.get( model_key ) if model_key else None
+if mode == 'Text' and not active_model:
+	active_model = text.model
+
 right_parts = [ ]
-if active_model is not None:
+if active_model:
 	right_parts.append( f'Model: {active_model}' )
 
-# ======================================================================================
-# Rendered Variables
-# ======================================================================================
-if mode == 'Text':
-	temperature = st.session_state.get( 'text_temperature' )
-	top_p = st.session_state.get( 'text_top_percent' )
-	top_k = st.session_state.get( 'text_top_k' )
-	freq = st.session_state.get( 'text_frequency_penalty' )
-	presence = st.session_state.get( 'text_presence_penalty' )
-	number = st.session_state.get( 'text_number' )
-	stream = st.session_state.get( 'text_stream' )
-	tools = st.session_state.get( 'text_tools' )
-	tool_choice = st.session_state.get( 'text_tool_choice' )
-	background = st.session_state.get( 'text_background' )
-	messages = st.session_state.get( 'text_messages' )
-	max_tokens = st.session_state.get( 'text_max_tokens' )
-	max_urls = st.session_state.get( 'text_max_urls' )
-	response_format = st.session_state.get( 'text_response_format' )
-	reasoning = st.session_state.get( 'text_reasoning' )
-	safety = st.session_state.get( 'text_safety_profile' )
-	
-	if temperature is not None and float( temperature ) != 0.0:
-		right_parts.append( f'Temp: {float( temperature ): .1%}'.replace( ': ', ':' ) )
-	
-	if top_p is not None and float( top_p ) > 0.0:
-		right_parts.append( f'Top-P: {float( top_p ): .1%}'.replace( ': ', ':' ) )
-	
-	if top_k is not None and int( top_k ) > 0:
-		right_parts.append( f'Top-K: {int( top_k )}' )
-	
-	if freq is not None and float( freq ) != 0.0:
-		right_parts.append( f'Freq: {float( freq ):.2f}' )
-	
-	if presence is not None and float( presence ) != 0.0:
-		right_parts.append( f'Presence: {float( presence ):.2f}' )
-	
-	if number is not None and int( number ) > 0:
-		right_parts.append( f'N: {int( number )}' )
-	
-	if max_tokens is not None and int( max_tokens ) > 0:
-		right_parts.append( f'Max Tokens: {int( max_tokens )}' )
-	
-	if max_urls is not None and int( max_urls ) > 0:
-		right_parts.append( f'Max URLs: {int( max_urls )}' )
-	
-	if response_format is not None and str( response_format ).strip( ):
-		right_parts.append( f'Format: {str( response_format ).strip( )}' )
-	
-	if stream:
+if model_key:
+	prefix = model_key.removesuffix( '_model' )
+	max_tokens = st.session_state.get( f'{prefix}_max_tokens' )
+	if max_tokens:
+		right_parts.append( f'Max Tokens: {max_tokens}' )
+
+if mode in ( 'Text', 'Document Q&A', 'File Search Stores', 'Google Cloud Buckets' ):
+	reasoning = st.session_state.get( f'{prefix}_reasoning' )
+	if reasoning and reasoning != 'THINKING_LEVEL_UNSPECIFIED':
+		right_parts.append( f'Reasoning: {reasoning}' )
+	if st.session_state.get( f'{prefix}_stream' ):
 		right_parts.append( 'Stream: On' )
-	
-	if tools is not None and len( tools ) > 0:
-		right_parts.append( f'Tools: {len( tools )}' )
-	
-	if tool_choice is not None and str( tool_choice ).strip( ):
-		right_parts.append( f'Tool Choice: {str( tool_choice ).strip( )}' )
-	
-	if reasoning is not None and str( reasoning ).strip( ):
-		right_parts.append( f'Reasoning: {str( reasoning ).strip( )}' )
-	
-	if safety is not None and str( safety ).strip( ):
-		right_parts.append( f'Safety: {str( safety ).strip( )}' )
-	
-	if background:
-		right_parts.append( 'Background: On' )
-	
-	if messages is not None and len( messages ) > 0:
-		right_parts.append( f'Messages: {len( messages )}' )
+	if mode != 'Document Q&A':
+		response_format = st.session_state.get( f'{prefix}_response_format' )
+		if response_format:
+			right_parts.append( f'Format: {response_format}' )
+
+if mode == 'Files' or (mode == 'Audio' and audio_task):
+	for label, suffix in ( ('Temp', 'temperature'), ('Top-P', 'top_percent') ):
+		value = st.session_state.get( f'{prefix}_{suffix}' )
+		if value is not None:
+			right_parts.append( f'{label}: {value:g}' )
+
+if mode == 'Text':
+	if text_google_grounding:
+		right_parts.append( 'Google Search: On' )
+	if text_safety_profile:
+		right_parts.append( f'Safety: {text_safety_profile}' )
+	if text_max_urls and text_urls_input:
+		right_parts.append( f'Max URLs: {text_max_urls}' )
 
 elif mode == 'Images':
-	image_mode = st.session_state.get( 'image_mode' )
-	image_size = st.session_state.get( 'image_size' )
-	image_aspect_ratio = st.session_state.get( 'image_aspect_ratio' )
-	image_number = st.session_state.get( 'image_number' )
-	image_max_tokens = st.session_state.get( 'image_max_tokens' )
-	image_temperature = st.session_state.get( 'image_temperature' )
-	image_top_percent = st.session_state.get( 'image_top_percent' )
-	image_mime_type = st.session_state.get( 'image_mime_type' )
-	image_modality = st.session_state.get( 'image_modality' )
-	image_grounded = st.session_state.get( 'image_grounded' )
-	image_image_search = st.session_state.get( 'image_image_search' )
-	image_tools = st.session_state.get( 'image_tools' )
-	image_input = st.session_state.get( 'image_input' )
-	
-	if image_mode is not None and str( image_mode ).strip( ):
+	if image_mode:
 		right_parts.append( f'Mode: {image_mode}' )
-	
-	if image_aspect_ratio is not None and str( image_aspect_ratio ).strip( ):
-		right_parts.append( f'Aspect: {image_aspect_ratio}' )
-	elif image_size is not None and str( image_size ).strip( ):
-		right_parts.append( f'Size: {image_size}' )
-	
-	if image_temperature is not None:
-		right_parts.append( f'Temp: {image_temperature:.1%}' )
-	
-	if image_top_percent is not None:
-		right_parts.append( f'Top-P: {image_top_percent:.1%}' )
-	
-	if image_number is not None:
-		right_parts.append( f'N: {image_number}' )
-	
-	if image_max_tokens is not None:
-		right_parts.append( f'Max Tokens: {image_max_tokens}' )
-	
-	if image_mime_type is not None and str( image_mime_type ).strip( ):
-		right_parts.append( f'MIME: {image_mime_type}' )
-	
-	if image_modality is not None and str( image_modality ).strip( ):
-		right_parts.append( f'Modality: {image_modality}' )
-	
+		if image_modality:
+			right_parts.append( f'Response: {image_modality}' )
+	if visual_enabled:
+		for label, value in ( ('Aspect', image_aspect_ratio), ('Size', image_size),
+			('Format', image_mime_type) ):
+			if value:
+				right_parts.append( f'{label}: {value}' )
 	if image_grounded:
-		right_parts.append( 'Grounded: On' )
-	
+		right_parts.append( 'Google Search: On' )
 	if image_image_search:
 		right_parts.append( 'Image Search: On' )
-	
-	if image_tools:
-		right_parts.append( f'Tools: {len( image_tools )}' )
-	
-	if image_input:
-		right_parts.append( f'Messages: {len( image_input )}' )
 
 elif mode == 'Audio':
-	audio_task = st.session_state.get( 'audio_task' )
-	audio_format = st.session_state.get( 'audio_format' )
-	audio_top_p = st.session_state.get( 'audio_top_percent' )
-	audio_freq = st.session_state.get( 'audio_frequency_penalty' )
-	audio_presence = st.session_state.get( 'audio_presence_penalty' )
-	audio_temperature = st.session_state.get( 'audio_temperature' )
-	audio_stream = st.session_state.get( 'audio_stream' )
-	audio_store = st.session_state.get( 'audio_store' )
-	audio_input_mode = st.session_state.get( 'audio_input' )
-	audio_reasoning = st.session_state.get( 'audio_reasoning' )
-	audio_tool_choice = st.session_state.get( 'audio_tool_choice' )
-	audio_messages = st.session_state.get( 'audio_messages' )
-	audio_background = st.session_state.get( 'audio_background' )
-	audio_file = st.session_state.get( 'audio_file' )
-	audio_rate = st.session_state.get( 'audio_rate' )
-	audio_start = st.session_state.get( 'audio_start_time' )
-	audio_end = st.session_state.get( 'audio_end_time' )
-	audio_loop = st.session_state.get( 'audio_loop' )
-	audio_play = st.session_state.get( 'audio_autoplay' )
-	audio_voice = st.session_state.get( 'audio_voice' )
-	audio_language = st.session_state.get( 'audio_language' )
-	
 	if audio_task:
-		right_parts.append( f'Task: {audio_task}' )
-	if audio_format:
+		right_parts.append( f'Mode: {audio_task}' )
+	if audio_task == 'Text-to-Speech':
+		if audio_voice:
+			right_parts.append( f'Voice: {audio_voice}' )
 		right_parts.append( f'Format: {audio_format}' )
-	
-	if audio_temperature is not None:
-		right_parts.append( f'Temp: {audio_temperature:.1%}' )
-	if audio_top_p is not None:
-		right_parts.append( f'Top-P: {audio_top_p:.1%}' )
-	if audio_freq is not None:
-		right_parts.append( f'Freq: {audio_freq:.2f}' )
-	if audio_presence is not None:
-		right_parts.append( f'Presence: {audio_presence:.2f}' )
-	
-	if audio_stream:
-		right_parts.append( 'Stream: On' )
-	if audio_store:
-		right_parts.append( 'Store: On' )
-	if audio_reasoning:
-		right_parts.append( 'Reasoning: On' )
-	if audio_input_mode:
-		right_parts.append( 'Input: Set' )
-	if audio_tool_choice:
-		right_parts.append( f'Tool Choice: {audio_tool_choice}' )
-	if audio_messages:
-		right_parts.append( f'Messages: {len( audio_messages )}' )
-	if audio_background:
-		right_parts.append( 'Background: On' )
-	
-	if audio_voice:
-		right_parts.append( f'Voice: {audio_voice}' )
-	if audio_language:
-		right_parts.append( f'Language: {audio_language}' )
-	if audio_rate is not None and audio_rate != '':
-		right_parts.append( f'Rate: {audio_rate}' )
-	if (audio_start or audio_end) and audio_end >= audio_start:
-		right_parts.append( f'Trim: {audio_start}s–{audio_end}s' )
+	elif audio_task in ( 'Transcribe', 'Translate' ):
+		if audio_language:
+			right_parts.append( f'Language: {audio_language}' )
+		if audio_rate:
+			right_parts.append( f'Microphone: {audio_rate} Hz' )
 	if audio_loop:
 		right_parts.append( 'Loop: On' )
-	if audio_play:
-		right_parts.append( 'Autoplay: On' )
-	if audio_file:
-		right_parts.append( 'File: Set' )
+	if audio_autoplay:
+		right_parts.append( 'Auto Play: On' )
 
-elif mode == 'Embeddings':
-	model = st.session_state.get( 'embedding_model' )
-	dimensions = st.session_state.get( 'embeddings_dimensions' )
-	encoding = st.session_state.get( 'embeddings_encoding_format' )
-	input_data = st.session_state.get( 'embeddings_text_input' )
-	if model is not None:
-		right_parts.append( f'Model: {model}' )
-	
-	if dimensions is not None:
-		right_parts.append( f'Dim: {dimensions}' )
-	
-	if encoding is not None:
-		right_parts.append( f'Format: {encoding}' )
-	
-	if input_data:
+elif mode == 'Embedding':
+	if embeddings_dimensions:
+		right_parts.append( f'Dim: {embeddings_dimensions}' )
+	if embeddings_encoding:
+		right_parts.append( f'Format: {embeddings_encoding}' )
+	if embeddings_chunk_size:
+		right_parts.append( f'Chunk: {embeddings_chunk_size}' )
+		right_parts.append( f'Overlap: {embeddings_overlap_amount}' )
+	if embeddings_input:
 		right_parts.append( 'Input: Set' )
+
+elif mode == 'Document Q&A':
+	if st.session_state.get( 'docqna_active_docs' ):
+		right_parts.append( 'Document: Loaded' )
+		chunk_count = st.session_state.get( 'docqna_chunk_count' )
+		if chunk_count:
+			right_parts.append( f'Indexed chunks: {chunk_count}' )
 
 elif mode == 'Files':
-	files_purpose = st.session_state.get( 'files_purpose' )
-	files_type = st.session_state.get( 'files_type' )
-	files_id = st.session_state.get( 'files_id' )
-	files_url = st.session_state.get( 'files_url' )
-	if files_purpose is not None:
-		right_parts.append( f'Purpose: {files_purpose}' )
-	
-	if files_type is not None:
-		right_parts.append( f'Type: {files_type}' )
-	
-	if files_id is not None:
-		right_parts.append( f'File ID: {files_id}' )
-	
-	if files_url is not None:
-		right_parts.append( 'URL: Set' )
+	if uploaded_file is not None:
+		right_parts.append( 'File: Attached' )
 
-elif mode == 'VectorStores':
-	model = st.session_state.get( 'stores_model' )
-	fmt = st.session_state.get( 'stores_response_format' )
-	temperature = st.session_state.get( 'stores_temperature' )
-	top_p = st.session_state.get( 'stores_top_percent' )
-	freq = st.session_state.get( 'stores_frequency_penalty' )
-	presence = st.session_state.get( 'stores_presence_penalty' )
-	number = st.session_state.get( 'stores_number' )
-	stream = st.session_state.get( 'stores_stream' )
-	store = st.session_state.get( 'stores_store' )
-	input_data = st.session_state.get( 'stores_input' )
-	reasoning = st.session_state.get( 'stores_reasoning' )
-	tool_choice = st.session_state.get( 'stores_tool_choice' )
-	messages = st.session_state.get( 'stores_messages' )
-	background = st.session_state.get( 'stores_background' )
-	if model is not None:
-		right_parts.append( f'Model: {model}' )
-	
-	if fmt is not None:
-		right_parts.append( f'Format: {fmt}' )
-	
-	if temperature is not None:
-		right_parts.append( f'Temp: {temperature}' )
-	
-	if top_p is not None:
-		right_parts.append( f'Top-P: {top_p}' )
-	
-	if freq is not None:
-		right_parts.append( f'Freq: {freq}' )
-	
-	if presence is not None:
-		right_parts.append( f'Presence: {presence}' )
-	
-	if number is not None:
-		right_parts.append( f'N: {number}' )
-	
-	if stream:
-		right_parts.append( 'Stream: On' )
-	
-	if store:
-		right_parts.append( 'Store: On' )
-	
-	if reasoning is not None:
-		right_parts.append( f'Reasoning: {reasoning}' )
-	
-	if tool_choice is not None:
-		right_parts.append( f'Tool Choice: {tool_choice}' )
-	
-	if input_data:
-		right_parts.append( 'Input: Set' )
-	
-	if messages:
-		right_parts.append( 'Messages: Set' )
-	
-	if background:
-		right_parts.append( 'Background: On' )
+elif mode == 'File Search Stores' and active_store_id:
+	right_parts.append( f'Store: {active_store_label or active_store_id}' )
 
-right_text = ' ◽ '.join( right_parts ) if right_parts else '—'
+elif mode == 'Google Cloud Buckets' and active_bucket_id:
+	right_parts.append( f'Bucket: {active_bucket_label or active_bucket_id}' )
+
+if (mode == 'Images' and image_input) or (model_key and st.session_state.get( f'{prefix}_messages' )):
+	right_parts.append( 'Messages: Set' )
+
+right_text = escape( ' ◽ '.join( right_parts ) ) if right_parts else '—'
 
 # ---- Rendering Method
 st.markdown( f"""
