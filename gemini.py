@@ -690,7 +690,9 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
+	def build_input( self, prompt: str, content: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None,
+		max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
 		"""Build the complete Interactions input timeline.
 
 		Purpose:
@@ -878,7 +880,8 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_format: str='', response_schema: Any = None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
+	def build_response_format( self, response_format: str='', response_schema: Any = None,
+		modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
 		"""Build the Interactions response format.
 
 		Purpose:
@@ -936,7 +939,8 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None,
+		file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions server-side tools.
 
 		Purpose:
@@ -1288,7 +1292,16 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any = '', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
+	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0,
+		top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0,
+		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='',
+		response_format: str='', tools: Optional[ List[ str ] ]=None,
+		tool_choice: Optional[ str ]=None, reasoning: str='',
+		modalities: Optional[ List[ str ] ]=None, media_resolution: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='',
+		urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any = '',
+		safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None,
+		stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
 		"""Generate text through the Gemini Interactions API.
 
 		Purpose:
@@ -1771,7 +1784,8 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None, image_only: bool=False ) -> List[ str ]:
+	def normalize_response_modalities( self, response_modalities: Optional[ str ]=None,
+		image_only: bool=False ) -> List[ str ]:
 		"""Normalize the requested response modes.
 
 		Purpose:
@@ -1854,7 +1868,8 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_image_input( self, prompt: str, path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_image_input( self, prompt: str,
+		path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions text and image input.
 
 		Purpose:
@@ -1894,7 +1909,8 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions image generation configuration.
 
 		Purpose:
@@ -1935,7 +1951,9 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_modalities: Optional[ str ]=None, image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None, output_mime_type: Optional[ str ]=None ) -> Any:
+	def build_response_format( self, response_modalities: Optional[ str ]=None,
+		image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None ) -> Any:
 		"""Build the Interactions image response format.
 
 		Purpose:
@@ -2158,7 +2176,13 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None, aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> Any:
+	def execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None,
+		aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None,
+		top_p: Optional[ float ]=None, frequency: Optional[ float ]=None,
+		presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None,
+		resolution: Optional[ str ]=None, instruct: Optional[ str ]=None,
+		output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None,
+		image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> Any:
 		"""Execute an image Interaction.
 
 		Purpose:
@@ -2316,7 +2340,11 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: str=None, number: int=1, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None, output_mime_type: str=None, response_modalities: str=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+	def generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: str=None,
+		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
+		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
+		output_mime_type: str=None, response_modalities: str=None, grounded: bool=False,
+		image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
 		"""Generate an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2365,7 +2393,11 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None, number: int=1, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None, output_mime_type: str=None, response_modalities: str=None, grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]:
+	def analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None,
+		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
+		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
+		output_mime_type: str=None, response_modalities: str=None,
+		grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]:
 		"""Analyze an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2418,7 +2450,11 @@ class Images( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None, number: int=1, temperature: float=None, top_p: float=None, frequency: float=None, presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None, output_mime_type: str=None, response_modalities: str=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
+	def edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: str=None,
+		number: int=1, temperature: float=None, top_p: float=None, frequency: float=None,
+		presence: float=None, max_tokens: int=None, resolution: str=None, instruct: str=None,
+		output_mime_type: str=None, response_modalities: str=None, grounded: bool=False,
+		image_search: bool=False ) -> Optional[ PIL.Image.Image ]:
 		"""Edit an image through the Gemini Interactions API.
 
 		Purpose:
@@ -2638,7 +2674,8 @@ class Embeddings( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_embedding_config( self, model: str, dimensions: int=0, task_type: str='', title: str='' ) -> EmbedContentConfig:
+	def build_embedding_config( self, model: str, dimensions: int=0, task_type: str='',
+		title: str='' ) -> EmbedContentConfig:
 		"""Build the embedding request configuration.
 
 		Purpose:
@@ -2909,7 +2946,8 @@ class TTS( Gemini ):
 			'Sadachbia', 'Sadaltager', 'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix', 'Zephyr',
 			'Zubenelgenubi', ]
 	
-	def to_wave_bytes( self, pcm_data: bytes, rate: int=24000, channels: int=1, sample_width: int=2 ) -> bytes:
+	def to_wave_bytes( self, pcm_data: bytes, rate: int=24000, channels: int=1,
+		sample_width: int=2 ) -> bytes:
 		"""Wrap PCM audio in a WAV container.
 
 		Purpose:
@@ -4240,7 +4278,6 @@ class Files( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-
 	def list_files( self ) -> List[ File ]:
 		"""List Gemini Files API uploads.
 
@@ -5001,7 +5038,6 @@ class FileSearch( Gemini ):
 	store_name: Optional[ str ]
 	collections: Dict[ str, str ]
 	stores: List[ FileSearchStore ]
-
 	file_path: Optional[ str ]
 	display_name: Optional[ str ]
 	operation: Optional[ types.UploadToFileSearchStoreOperation ]
@@ -5181,7 +5217,6 @@ class FileSearch( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 
-
 	def upload( self, path: str, store_id: str, name: str = "" ) -> str:
 		"""Index a local document in the selected store.
 
@@ -5233,6 +5268,7 @@ class FileSearch( Gemini ):
 			exception.method = 'upload( self, path: str, store_id: str, name: str = "" ) -> str'
 			Logger( ).write( exception )
 			raise exception
+	
 	def delete( self, store_id: str, force: bool=True ) -> bool:
 		"""Delete a File Search Store.
 
