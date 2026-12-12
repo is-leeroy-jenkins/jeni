@@ -1,5 +1,10 @@
 """Gemini provider wrappers for the Jeni Streamlit application.
 
+Assembly: Jeni
+File: gemini.py
+Author: Terry Eppler
+Modified: 2026-12-12
+
 Purpose:
     Provides application-facing wrapper classes for Gemini text generation, image generation
     and analysis, embeddings, transcription, translation, text-to-speech, Gemini file
@@ -46,6 +51,9 @@ import json
 import wave
 import time
 import math
+from xml.etree import ElementTree
+from zipfile import ZipFile
+import mimetypes
 from pydantic import BaseModel
 import re
 import PIL.Image
@@ -83,107 +91,6 @@ def throw_if( name: str, value: object ) -> None:
 	if isinstance( value, (list, tuple, dict, set, bytes) ) and not value:
 		raise ValueError( f'{name} cannot be empty.' )
 
-def validate_identifier( name: str, value: Optional[ str ] ) -> None:
-	"""Check identifier formatting.
-
-	Purpose:
-		Reject surrounding whitespace without modifying identifiers.
-
-	Args:
-		name (str): Argument name.
-		value (Optional[str]): Identifier to check when supplied.
-
-	Returns:
-		None: The identifier is unchanged.
-
-	Raises:
-		TypeError: The identifier is not a string.
-		ValueError: The identifier has surrounding whitespace.
-	"""
-	if value is None:
-		return
-	if not isinstance( value, str ):
-		raise TypeError( f'Invalid type for {name}. Expected {str}.' )
-	trimmed = value.strip( )
-	if trimmed and value != trimmed:
-		raise ValueError( f'{name} contains surrounding whitespace.' )
-
-def validate_number( name: str, value: Optional[ Union[ int, float ] ], minimum: float, maximum: Optional[ float ]=None, integer: bool=False ) -> None:
-	"""Check numeric bounds.
-
-	Purpose:
-		Enforce the inclusive limits of a provider setting.
-
-	Args:
-		name (str): Setting name.
-		value (Optional[Union[int, float]]): Number to check when supplied.
-		minimum (float): Lower bound.
-		maximum (Optional[float]): Optional upper bound.
-		integer (bool): Require an integer when true.
-
-	Returns:
-		None: The setting is unchanged.
-
-	Raises:
-		TypeError: The supplied type is incompatible.
-		ValueError: The number is nonfinite, Boolean or outside the limits.
-	"""
-	expected = int if integer else (int, float)
-	if value is None:
-		return
-	if not isinstance( value, expected ):
-		raise TypeError( f'Invalid type for {name}. Expected {expected}.' )
-	if isinstance( value, bool ) or (isinstance( value, float ) and not math.isfinite( value )):
-		raise ValueError( f'{name} must be a finite number.' )
-	if value < minimum:
-		raise ValueError( f'{name} must be at least {minimum}.' )
-	if maximum is not None and value > maximum:
-		raise ValueError( f'{name} cannot exceed {maximum}.' )
-
-def build_sampling_config( temperature: Optional[ float ], top_p: Optional[ float ], max_tokens: Optional[ int ], stops: List[ str ] ) -> Dict[ str, Any ]:
-	"""Build validated sampling settings.
-
-	Purpose:
-		Check settings before storing them on a provider.
-
-	Args:
-		temperature (Optional[float]): Sampling temperature.
-		top_p (Optional[float]): Probability threshold.
-		max_tokens (Optional[int]): Output limit, zero omits the limit.
-		stops (List[str]): Stop sequences, including literal whitespace.
-
-	Returns:
-		Dict[str, Any]: Validated request settings.
-
-	Raises:
-		TypeError: A setting has an incompatible type.
-		ValueError: A setting is invalid.
-	"""
-	config = { }
-	if temperature is not None:
-		validate_number( 'temperature', temperature, 0, 2 )
-		throw_if( 'temperature', temperature )
-		config[ 'temperature' ] = temperature
-	if top_p is not None:
-		validate_number( 'top_p', top_p, 0, 1 )
-		throw_if( 'top_p', top_p )
-		config[ 'top_p' ] = top_p
-	if max_tokens is not None:
-		validate_number( 'max_tokens', max_tokens, 0, integer=True )
-		throw_if( 'max_tokens', max_tokens )
-		if max_tokens:
-			config[ 'max_output_tokens' ] = max_tokens
-	if not isinstance( stops, list ):
-		raise TypeError( 'Expected a list for stops.' )
-	if stops:
-		for sequence in stops:
-			if sequence is not None and not isinstance( sequence, str ):
-				raise TypeError( f'Invalid type for stop sequence. Expected {str}.' )
-			if sequence is None or not sequence.isspace( ):
-				throw_if( 'stop sequence', sequence )
-		config[ 'stop_sequences' ] = stops.copy( )
-	return config
-
 def encode_image( image_path: str ) -> str:
 	"""Encode a local image file as base64 text.
 
@@ -195,11 +102,17 @@ def encode_image( image_path: str ) -> str:
 		image_path (str): Path to the local image file.
 
 	Returns:
-		Base64-encoded image content.
+		str: Base64-encoded image content.
+
+	Raises:
+		Error: The path is invalid or the image cannot be read.
 	"""
 	try:
-		validate_identifier( 'image_path', image_path )
+		if image_path is not None and not isinstance( image_path, str ):
+			raise TypeError( f'Invalid type for image_path. Expected {str}.' )
 		throw_if( 'image_path', image_path )
+		if image_path != image_path.strip( ):
+			raise ValueError( 'image_path contains surrounding whitespace.' )
 		with open( image_path, 'rb' ) as image_file:
 			return base64.b64encode( image_file.read( ) ).decode( 'utf-8' )
 	except Exception as e:
@@ -207,6 +120,76 @@ def encode_image( image_path: str ) -> str:
 		exception.module = 'gemini'
 		exception.cause = 'encode_image'
 		exception.method = 'encode_image( image_path: str ) -> str'
+		Logger( ).write( exception )
+		raise exception
+
+def execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -> None:
+	"""Execute a prepared audio request.
+
+	Purpose:
+		Upload audio, wait for processing and release the temporary file on exit.
+
+	Args:
+		provider (Union[Transcription, Translation]): Configured audio wrapper.
+
+	Returns:
+		None: Stores the response on the wrapper.
+
+	Raises:
+		Error: The provider or its request is invalid.
+	"""
+	try:
+		if provider is not None and not isinstance( provider, (Transcription, Translation) ):
+			raise TypeError( f'Invalid type for provider. Expected {(Transcription, Translation)}.' )
+		throw_if( 'provider', provider )
+		provider.client = genai.Client( vertexai=False, api_key=provider.api_key, http_options=provider.http_options )
+		provider.uploaded_file = provider.client.files.upload( file=provider.file_path, config={ 'mime_type': provider.mime_type } )
+		try:
+			deadline = time.monotonic( ) + 120
+			while provider.uploaded_file.state == types.FileState.PROCESSING:
+				if time.monotonic( ) >= deadline:
+					raise TimeoutError( 'Audio processing timed out.' )
+				time.sleep( 2 )
+				provider.uploaded_file = provider.client.files.get( name=provider.uploaded_file.name )
+			if provider.uploaded_file.state != types.FileState.ACTIVE:
+				raise ValueError( 'Audio processing failed.' )
+			file_uri = provider.uploaded_file.uri
+			if file_uri is not None and not isinstance( file_uri, str ):
+				raise TypeError( f'Invalid type for file_uri. Expected {str}.' )
+			throw_if( 'file_uri', file_uri )
+			if file_uri != file_uri.strip( ):
+				raise ValueError( 'file_uri contains surrounding whitespace.' )
+			provider.file_uri = file_uri
+			provider.uploaded_mime_type = provider.uploaded_file.mime_type or provider.mime_type
+
+			provider.request = { 'model': provider.model,
+				'input': [ { 'type': 'text', 'text': provider.prompt, },
+					{ 'type': 'audio', 'uri': provider.file_uri,
+						'mime_type': provider.uploaded_mime_type, }, ],
+				'response_format': { 'type': 'text', }, 'store': False, }
+			if provider.instructions:
+				provider.request[ 'system_instruction' ] = provider.instructions
+
+			if provider.generation_config:
+				provider.request[ 'generation_config' ] = provider.generation_config
+
+			provider.interaction = provider.client.interactions.create( **provider.request )
+			provider.response = provider.interaction
+			provider.content_response = provider.interaction
+		finally:
+			try:
+				provider.client.files.delete( name=provider.uploaded_file.name )
+			except Exception as cleanup_error:
+				exception = Error( cleanup_error )
+				exception.module = 'gemini'
+				exception.cause = type( provider ).__name__
+				exception.method = 'execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -> None [cleanup]'
+				Logger( ).write( exception )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'gemini'
+		exception.cause = type( provider ).__name__
+		exception.method = 'execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -> None'
 		Logger( ).write( exception )
 		raise exception
 
@@ -321,6 +304,17 @@ class Gemini( ):
 		self.image_config = None
 		self.tool_config = None
 
+	def __dir__( self ) -> List[ str ]:
+		"""List provider members available for inspection.
+
+		Purpose:
+			Include inherited operations and initialized instance attributes.
+
+		Returns:
+			List[str]: Names visible on the current provider.
+		"""
+		return super( ).__dir__( )
+
 	def sampling_config( self ) -> Dict[ str, Any ]:
 		"""Build shared sampling settings.
 
@@ -334,7 +328,49 @@ class Gemini( ):
 			Error: A sampling control is invalid.
 		"""
 		try:
-			return build_sampling_config( self.temperature, self.top_p, self.max_tokens, self.stops )
+			config = { }
+			if self.temperature is not None:
+				if not isinstance( self.temperature, (int, float) ):
+					raise TypeError( f'Invalid type for temperature. Expected {(int, float)}.' )
+				throw_if( 'temperature', self.temperature )
+				if isinstance( self.temperature, bool ) or (isinstance( self.temperature, float ) and not math.isfinite( self.temperature )):
+					raise ValueError( 'temperature must be a finite number.' )
+				if self.temperature < 0:
+					raise ValueError( 'temperature must be at least 0.' )
+				if self.temperature > 2:
+					raise ValueError( 'temperature cannot exceed 2.' )
+				config[ 'temperature' ] = self.temperature
+			if self.top_p is not None:
+				if not isinstance( self.top_p, (int, float) ):
+					raise TypeError( f'Invalid type for top_p. Expected {(int, float)}.' )
+				throw_if( 'top_p', self.top_p )
+				if isinstance( self.top_p, bool ) or (isinstance( self.top_p, float ) and not math.isfinite( self.top_p )):
+					raise ValueError( 'top_p must be a finite number.' )
+				if self.top_p < 0:
+					raise ValueError( 'top_p must be at least 0.' )
+				if self.top_p > 1:
+					raise ValueError( 'top_p cannot exceed 1.' )
+				config[ 'top_p' ] = self.top_p
+			if self.max_tokens is not None:
+				if not isinstance( self.max_tokens, int ):
+					raise TypeError( f'Invalid type for max_tokens. Expected {int}.' )
+				throw_if( 'max_tokens', self.max_tokens )
+				if isinstance( self.max_tokens, bool ):
+					raise ValueError( 'max_tokens must be a finite number.' )
+				if self.max_tokens < 0:
+					raise ValueError( 'max_tokens must be at least 0.' )
+				if self.max_tokens:
+					config[ 'max_output_tokens' ] = self.max_tokens
+			if not isinstance( self.stops, list ):
+				raise TypeError( 'Expected a list for stops.' )
+			if self.stops:
+				for sequence in self.stops:
+					if sequence is not None and not isinstance( sequence, str ):
+						raise TypeError( f'Invalid type for stop sequence. Expected {str}.' )
+					if sequence is None or not sequence.isspace( ):
+						throw_if( 'stop sequence', sequence )
+				config[ 'stop_sequences' ] = self.stops.copy( )
+			return config
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -389,8 +425,22 @@ class Chat( Gemini ):
 		request (Dict[str, Any]): Prepared Interactions request.
 		source_keys (Set[Tuple[str, str, str]]): Keys for deduplicating grounding sources.
 		source_values (List[Dict[str, Any]]): Grounding records in response order.
+		input_context (Optional[List[Dict[str, Any]]]): Original messages before normalization.
+		input_urls (Optional[List[str]]): Original URLs before deduplication and limiting.
+		checked_model (Optional[str]): Model examined by the latest capability query.
+		value (Any): Most recent input to recursive normalization.
+		source (Optional[ Dict[ str, Any ] ]): Source metadata supplied for citation processing.
+		default_type (Optional[ str ]): Fallback category for the supplied source.
+		source_interaction (Optional[ interactions.Interaction ]): Interaction supplied for grounding extraction.
 	"""
 	
+	input_context: Optional[ List[ Dict[ str, Any ] ] ]
+	input_urls: Optional[ List[ str ] ]
+	checked_model: Optional[ str ]
+	value: Any
+	source: Optional[ Dict[ str, Any ] ]
+	default_type: Optional[ str ]
+	source_interaction: Optional[ interactions.Interaction ]
 	use_vertex: bool
 	http_options: HttpOptions
 	client: Optional[ genai.Client ]
@@ -495,6 +545,13 @@ class Chat( Gemini ):
 		self.request = { }
 		self.source_keys = set( )
 		self.source_values = [ ]
+		self.input_context = None
+		self.input_urls = None
+		self.checked_model = None
+		self.value = None
+		self.source = None
+		self.default_type = None
+		self.source_interaction = None
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -613,12 +670,16 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			self.checked_model = model
 
 			options = [ 'google_search', 'url_context', 'file_search', 'code_execution', ]
 			
-			if self.supports_google_maps( model ):
+			if self.supports_google_maps( self.checked_model ):
 				options.append( 'google_maps' )
 			
 			return options
@@ -647,11 +708,15 @@ class Chat( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			self.checked_model = model
 
 			maps_models = self.model_options + [ 'gemini-3.5-flash' ]
-			return model in maps_models
+			return self.checked_model in maps_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -677,26 +742,28 @@ class Chat( Gemini ):
 			Error: Raised when value normalization fails.
 		"""
 		try:
-
+			self.value = value
+			if self.value is None or isinstance( self.value, (str, int, float, bool) ):
+				return self.value
 			
-			if value is None or isinstance( value, (str, int, float, bool) ):
-				return value
+			try:
+				if isinstance( self.value, dict ):
+					return { key: self.normalize_value( item ) for key, item in self.value.items( ) }
 			
-			if isinstance( value, dict ):
-				return { key: self.normalize_value( item ) for key, item in value.items( ) }
+				if isinstance( self.value, (list, tuple, set) ):
+					return [ self.normalize_value( item ) for item in self.value ]
 			
-			if isinstance( value, (list, tuple, set) ):
-				return [ self.normalize_value( item ) for item in value ]
+				if isinstance( self.value, BaseModel ):
+					return self.normalize_value( self.value.model_dump( mode='json', exclude_none=True ) )
 			
-			if isinstance( value, BaseModel ):
-				return self.normalize_value( value.model_dump( mode='json', exclude_none=True ) )
-			
-			return str( value )
+				return str( self.value )
+			finally:
+				self.value = value
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'normalize_value( self, value: Any ) -> Any'
+			exception.method = 'normalize_value( self, value: Any=None ) -> Any'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -726,8 +793,11 @@ class Chat( Gemini ):
 					raise TypeError( f'Invalid type for message. Expected {dict}.' )
 				throw_if( 'message', message )
 				if 'type' in message:
-					validate_identifier( 'type', message[ 'type' ] )
+					if message[ 'type' ] is not None and not isinstance( message[ 'type' ], str ):
+						raise TypeError( f'Invalid type for type. Expected {str}.' )
 					throw_if( 'type', message[ 'type' ] )
+					if message[ 'type' ] != message[ 'type' ].strip( ):
+						raise ValueError( 'type contains surrounding whitespace.' )
 					history_steps.append( self.normalize_value( message ) )
 					continue
 
@@ -747,6 +817,7 @@ class Chat( Gemini ):
 				step_type = 'user_input' if role == 'user' else 'model_output'
 				history_steps.append( { 'type': step_type, 'content': [ { 'type': 'text', 'text': content } ] } )
 
+			self.input_context = context
 			self.context = history_steps
 			return self.context
 		except Exception as e:
@@ -777,12 +848,20 @@ class Chat( Gemini ):
 		try:
 			if urls is not None and not isinstance( urls, list ):
 				raise TypeError( 'Expected a list for urls.' )
-			validate_number( 'max_urls', max_urls, 0, integer=True )
+			if max_urls is not None and not isinstance( max_urls, int ):
+				raise TypeError( f'Invalid type for max_urls. Expected {int}.' )
 			throw_if( 'max_urls', max_urls )
+			if isinstance( max_urls, bool ):
+				raise ValueError( 'max_urls must be a finite number.' )
+			if max_urls < 0:
+				raise ValueError( 'max_urls must be at least 0.' )
 			normalized_urls: List[ str ] = [ ]
 			for url in urls or [ ]:
-				validate_identifier( 'url', url )
+				if url is not None and not isinstance( url, str ):
+					raise TypeError( f'Invalid type for url. Expected {str}.' )
 				throw_if( 'url', url )
+				if url != url.strip( ):
+					raise ValueError( 'url contains surrounding whitespace.' )
 				if any( char.isspace( ) for char in url ):
 					raise ValueError( 'Expected a URL without spaces.' )
 				parsed = urlsplit( url )
@@ -796,19 +875,18 @@ class Chat( Gemini ):
 				normalized_urls = normalized_urls[ :max_urls ]
 			
 			self.max_urls = max_urls
+			self.input_urls = urls
 			self.urls = normalized_urls
 			return self.urls
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_urls( self, **args ) -> List[ str ]'
+			exception.method = 'build_urls( self, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_input( self, prompt: str, content: str='',
-		context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None,
-		max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
+	def build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
 		"""Build the complete Interactions input timeline.
 
 		Purpose:
@@ -861,13 +939,11 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_input( self, **args ) -> List[ Dict[ str, Any ] ]'
+			exception.method = "build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]"
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0,
-		top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None,
-		reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions generation configuration.
 
 		Purpose:
@@ -890,9 +966,15 @@ class Chat( Gemini ):
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
-			validate_number( 'top_k', top_k, 0, 0, integer=True )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config, self.top_k, self.reasoning )
+			if top_k is not None and not isinstance( top_k, int ):
+				raise TypeError( f'Invalid type for top_k. Expected {int}.' )
 			throw_if( 'top_k', top_k )
-			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
+			if isinstance( top_k, bool ):
+				raise ValueError( 'top_k must be a finite number.' )
+			if top_k != 0:
+				limit = 'must be at least' if top_k < 0 else 'cannot exceed'
+				raise ValueError( f'top_k {limit} 0.' )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.top_k = top_k
@@ -900,7 +982,7 @@ class Chat( Gemini ):
 
 			self.stops = stops if stops is not None else [ ]
 			self.reasoning = reasoning
-			self.generation_config = config
+			self.generation_config = self.sampling_config( )
 
 			thinking_level = self.reasoning.lower( ) if self.reasoning else ''
 			
@@ -917,10 +999,13 @@ class Chat( Gemini ):
 			
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config, self.top_k, self.reasoning = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
+			exception.method = "build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]"
 			Logger( ).write( exception )
 			raise exception
 	
@@ -941,17 +1026,17 @@ class Chat( Gemini ):
 			Error: Raised when a nonblank schema cannot be parsed.
 		"""
 		try:
-			self.response_schema = response_schema
-			
-			if self.response_schema is None:
+			if response_schema is None:
+				self.response_schema = None
 				return None
 			
-			if isinstance( self.response_schema, dict ):
+			if isinstance( response_schema, dict ):
+				self.response_schema = response_schema
 				return self.response_schema
 			
-			if not isinstance( self.response_schema, str ):
+			if not isinstance( response_schema, str ):
 				raise TypeError( 'Expected a JSON string or schema dictionary.' )
-			schema_text = self.response_schema.strip( )
+			schema_text = response_schema.strip( )
 			if not schema_text:
 				self.response_schema = None
 				return None
@@ -970,8 +1055,7 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_format: str='', response_schema: Any=None,
-		modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
+	def build_response_format( self, response_format: str='', response_schema: Any=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
 		"""Build the Interactions response format.
 
 		Purpose:
@@ -991,15 +1075,17 @@ class Chat( Gemini ):
 		"""
 		try:
 			self.response_format = response_format
-			self.response_schema = response_schema
 			if modalities is not None and not isinstance( modalities, list ):
 				raise TypeError( 'Expected a list for modalities.' )
-			self.response_schema = self.parse_response_schema( self.response_schema )
+			self.response_schema = self.parse_response_schema( response_schema )
 			response_mime_type = self.response_format
 			normalized_modalities = [ ]
 			for modality in modalities or [ ]:
-				validate_identifier( 'modality', modality )
+				if modality is not None and not isinstance( modality, str ):
+					raise TypeError( f'Invalid type for modality. Expected {str}.' )
 				throw_if( 'modality', modality )
+				if modality != modality.strip( ):
+					raise ValueError( 'modality contains surrounding whitespace.' )
 				normalized_modalities.append( modality.lower( ) )
 			self.response_modalities = modalities if modalities is not None else [ ]
 			if normalized_modalities and 'text' not in normalized_modalities:
@@ -1025,12 +1111,11 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_response_format( self, **args ) -> Optional[ Any ]'
+			exception.method = "build_response_format( self, response_format: str='', response_schema: Any=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]"
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None,
-		file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions server-side tools.
 
 		Purpose:
@@ -1071,6 +1156,7 @@ class Chat( Gemini ):
 			self.urls = urls if urls is not None else [ ]
 			self.file_search_store_names = file_search_store_names if file_search_store_names is not None else [ ]
 			self.tool_objects = [ ]
+			
 			if 'google_search' in selected_tools:
 				self.tool_objects.append( { 'type': 'google_search', } )
 			
@@ -1094,7 +1180,7 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'build_tools( self, **args ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1117,22 +1203,34 @@ class Chat( Gemini ):
 			ValueError: Raised when a required argument is missing.
 		"""
 		try:
+			if source is not None and not isinstance( source, dict ):
+				raise TypeError( f'Invalid type for source. Expected {dict}.' )
 			throw_if( 'source', source )
-			validate_identifier( 'default_type', default_type )
+			if default_type is not None and not isinstance( default_type, str ):
+				raise TypeError( f'Invalid type for default_type. Expected {str}.' )
 			throw_if( 'default_type', default_type )
-			source_type = source.get( 'type' ) or default_type
-			source_title = str(
-				source.get( 'title' ) or source.get( 'display_name' ) or source.get(
-					'file_name' ) or source.get( 'name' ) or '' ).strip( )
-			source_url = str(
-				source.get( 'uri' ) or source.get( 'url' ) or source.get(
-					'source_url' ) or source.get( 'document_uri' ) or '' ).strip( )
-			source_text = str(
-				source.get( 'text' ) or source.get( 'snippet' ) or source.get(
-					'quote' ) or source.get( 'source' ) or source.get( 'search_suggestions' ) or '' ).strip( )
-			source_file_id = str(
-				source.get( 'file_id' ) or source.get( 'file_name' ) or source.get(
-					'document_name' ) or '' ).strip( )
+			if default_type != default_type.strip( ):
+				raise ValueError( 'default_type contains surrounding whitespace.' )
+			self.source = source
+			self.default_type = default_type
+
+			source_type = self.source.get( 'type' ) or self.default_type
+			source_title = (
+				self.source.get( 'title' ) or self.source.get( 'display_name' ) or self.source.get(
+					'file_name' ) or self.source.get( 'name' ) or '' )
+			source_title = source_title.strip( ) if isinstance( source_title, str ) else str( source_title ).strip( )
+			source_url = (
+				self.source.get( 'uri' ) or self.source.get( 'url' ) or self.source.get(
+					'source_url' ) or self.source.get( 'document_uri' ) or '' )
+			source_url = source_url.strip( ) if isinstance( source_url, str ) else str( source_url ).strip( )
+			source_text = (
+				self.source.get( 'text' ) or self.source.get( 'snippet' ) or self.source.get(
+					'quote' ) or self.source.get( 'source' ) or self.source.get( 'search_suggestions' ) or '' )
+			source_text = source_text.strip( ) if isinstance( source_text, str ) else str( source_text ).strip( )
+			source_file_id = (
+				self.source.get( 'file_id' ) or self.source.get( 'file_name' ) or self.source.get(
+					'document_name' ) or '' )
+			source_file_id = source_file_id.strip( ) if isinstance( source_file_id, str ) else str( source_file_id ).strip( )
 			
 			if not any( [ source_title, source_url, source_text,
 				source_file_id, ] ):
@@ -1148,12 +1246,12 @@ class Chat( Gemini ):
 			self.source_values.append(
 				{ 'type': source_type, 'title': source_title or None,
 					'snippet': source_text or None, 'url': source_url or None,
-					'files_id': source_file_id or None, 'metadata': source, } )
+					'files_id': source_file_id or None, 'metadata': self.source, } )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'append_source( self, **args ) -> None'
+			exception.method = 'append_source( self, source: Dict[ str, Any ], default_type: str ) -> None'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1176,10 +1274,10 @@ class Chat( Gemini ):
 		"""
 		try:
 			throw_if( 'interaction', interaction )
-			source_interaction = interaction
+			self.source_interaction = interaction
 			self.source_values = [ ]
 			self.source_keys = set( )
-			source_steps = self.normalize_value( source_interaction.steps or [ ] )
+			source_steps = self.normalize_value( self.source_interaction.steps or [ ] )
 			for step in source_steps:
 				source_step_type = step[ 'type' ]
 				if source_step_type == 'model_output':
@@ -1187,13 +1285,13 @@ class Chat( Gemini ):
 						annotations = block.get( 'annotations' ) or [ ]
 						
 						for annotation in annotations:
-							annotation_value = annotation
-							
-							if not isinstance( annotation_value, dict ):
+							if not isinstance( annotation, dict ):
 								continue
 							
-							self.append_source( annotation_value, str(
-								annotation_value.get( 'type', 'citation' ) or 'citation' ) )
+							annotation_type = annotation.get( 'type' ) or 'citation'
+							if not isinstance( annotation_type, str ):
+								annotation_type = str( annotation_type )
+							self.append_source( annotation, annotation_type )
 				
 				elif source_step_type in ('google_search_result', 'file_search_result',
 					'url_context_result', 'google_maps_result', 'code_execution_result',):
@@ -1239,14 +1337,16 @@ class Chat( Gemini ):
 			self.response = self.interaction
 			self.content_response = self.interaction
 			self.interaction_id = self.interaction.id
-			self.steps = list( self.interaction.steps or [ ] )
+			self.steps = [ ]
+			if self.interaction.steps:
+				self.steps.extend( self.interaction.steps )
 			self.output_text = ( self.interaction.output_text or '' ).strip( )
 			self.grounding_sources = self.extract_grounding_sources( self.interaction )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = ('capture_interaction( self, interaction: Any ) -> None')
+			exception.method = 'capture_interaction( self, interaction: Any ) -> None'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1258,8 +1358,19 @@ class Chat( Gemini ):
 
 		Returns:
 			List[Dict[str, Any]]: Grounding sources from the latest response.
+
+		Raises:
+			Error: The stored grounding records could not be copied.
 		"""
-		return list( self.grounding_sources )
+		try:
+			return self.grounding_sources.copy( )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Chat'
+			exception.method = 'get_grounding_sources( self ) -> List[ Dict[ str, Any ] ]'
+			Logger( ).write( exception )
+			raise exception
 	
 	def get_structured_history( self ) -> List[ Dict[ str, Any ] ]:
 		"""Return the complete stateless conversation history.
@@ -1382,16 +1493,7 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0,
-		top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0,
-		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='',
-		response_format: str='', tools: Optional[ List[ str ] ]=None,
-		tool_choice: Optional[ str ]=None, reasoning: str='',
-		modalities: Optional[ List[ str ] ]=None, media_resolution: str='',
-		context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='',
-		urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='',
-		safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None,
-		stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
+	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
 		"""Generate text through the Gemini Interactions API.
 
 		Purpose:
@@ -1438,18 +1540,40 @@ class Chat( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.model = model
-			validate_number( 'number', number, 0, 1, integer=True )
+			if number is not None and not isinstance( number, int ):
+				raise TypeError( f'Invalid type for number. Expected {int}.' )
 			throw_if( 'number', number )
+			if isinstance( number, bool ):
+				raise ValueError( 'number must be a finite number.' )
+			if number < 0:
+				raise ValueError( 'number must be at least 0.' )
+			if number > 1:
+				raise ValueError( 'number cannot exceed 1.' )
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.number = number
 			self.candidate_count = self.number
 			self.frequency_penalty = frequency
@@ -1457,7 +1581,6 @@ class Chat( Gemini ):
 			self.instructions = instruct
 			self.response_format = response_format
 			self.reasoning = reasoning
-			self.response_schema = response_schema
 			if stream is not None and not isinstance( stream, bool ):
 				raise TypeError( f'Invalid type for stream. Expected {bool}.' )
 			throw_if( 'stream', stream )
@@ -1471,8 +1594,11 @@ class Chat( Gemini ):
 			self.media_resolution = media_resolution
 			self.stream = stream
 			self.stream_handler = stream_handler
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
@@ -1484,13 +1610,12 @@ class Chat( Gemini ):
 				reasoning=self.reasoning, tool_choice=tool_choice )
 			
 			self.interaction_response_format = self.build_response_format(
-				response_format=self.response_format, response_schema=self.response_schema,
+				response_format=self.response_format, response_schema=response_schema,
 				modalities=modalities )
 			
 			self.tool_objects = self.build_tools( tools=tools, urls=self.urls,
 				file_search_store_names=file_search_store_names )
-			
-			
+
 			self.request = { 'model': self.model, 'input': self.input_steps, 'stream': self.stream,
 				'store': False, }
 			
@@ -1504,7 +1629,7 @@ class Chat( Gemini ):
 				self.request[ 'generation_config' ] = self.generation_config
 			
 			if self.interaction_response_format is not None:
-				self.request[ 'response_format' ] = (self.interaction_response_format)
+				self.request[ 'response_format' ] = self.interaction_response_format
 			
 			if self.safety_profile:
 				self.safety_settings = [ { 'type': category, 'threshold': self.safety_profile.lower( ) }
@@ -1523,7 +1648,7 @@ class Chat( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Chat'
-			exception.method = 'generate_text( self, **args ) -> str'
+			exception.method = "generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -1562,8 +1687,10 @@ class Images( Gemini ):
 		image_search (bool): Include image search results.
 		media_resolution (Optional[str]): Selected media resolution.
 		request (Dict[str, Any]): Prepared Interactions request.
+		checked_model (Optional[ str ]): Model examined without changing the selected image model.
 	"""
 	
+	checked_model: Optional[ str ]
 	client: Optional[ genai.Client ]
 	http_options: HttpOptions
 	aspect_ratio: Optional[ str ]
@@ -1644,6 +1771,7 @@ class Images( Gemini ):
 		self.image_only = False
 		self.image_search = False
 		self.request = { }
+		self.checked_model = None
 	
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -1816,12 +1944,16 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			self.checked_model = model
 
 			image_size_models = { 'gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image',
 				'gemini-3-pro-image', }
-			return model in image_size_models
+			return self.checked_model in image_size_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1847,11 +1979,15 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			self.checked_model = model
 
 			search_grounding_models = { 'gemini-3.1-flash-image', 'gemini-3-pro-image', }
-			return model in search_grounding_models
+			return self.checked_model in search_grounding_models
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1877,10 +2013,14 @@ class Images( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			self.checked_model = model
 
-			return model == 'gemini-3.1-flash-image'
+			return self.checked_model == 'gemini-3.1-flash-image'
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -1932,7 +2072,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'normalize_response_modalities( self, **args ) -> List[ str ]'
+			exception.method = 'normalize_response_modalities( self, response_modalities: Optional[ str ]=None, image_only: bool=False ) -> List[ str ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -1954,8 +2094,11 @@ class Images( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
 			file_suffix = Path( self.file_path ).suffix.lower( )
 			if file_suffix in ('.jpg', '.jpeg'):
@@ -2000,8 +2143,11 @@ class Images( Gemini ):
 			throw_if( 'prompt', prompt )
 			self.prompt = prompt
 			if path:
-				validate_identifier( 'path', path )
+				if path is not None and not isinstance( path, str ):
+					raise TypeError( f'Invalid type for path. Expected {str}.' )
 				throw_if( 'path', path )
+				if path != path.strip( ):
+					raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
 			self.input_content = [ { 'type': 'text', 'text': self.prompt, }, ]
 			if self.file_path:
@@ -2017,7 +2163,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_image_input( self, **args ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_image_input( self, prompt: str, path: Optional[ str ]=None ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2040,18 +2186,21 @@ class Images( Gemini ):
 			Error: Raised when generation configuration construction fails.
 		"""
 		try:
-			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
+			self.generation_config = self.sampling_config( )
 			self.max_output_tokens = self.max_tokens
-			self.generation_config = config
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
+			exception.method = 'build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2091,10 +2240,10 @@ class Images( Gemini ):
 					if self.output_mime_type:
 						if self.output_mime_type not in self.mime_options:
 							raise ValueError( 'Unsupported image output MIME type.' )
-						image_format[ 'mime_type' ] = (self.output_mime_type)
+						image_format[ 'mime_type' ] = self.output_mime_type
 					
 					if self.aspect_ratio:
-						image_format[ 'aspect_ratio' ] = (self.aspect_ratio)
+						image_format[ 'aspect_ratio' ] = self.aspect_ratio
 					
 					if self.aspect_ratio and self.aspect_ratio not in self.aspect_options:
 						raise ValueError( 'Unsupported aspect ratio for the selected image model.' )
@@ -2115,7 +2264,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_response_format( self, **args ) -> Any'
+			exception.method = 'build_response_format( self, response_modalities: Optional[ str ]=None, image_only: bool=False, aspect: Optional[ str ]=None, resolution: Optional[ str ]=None, output_mime_type: Optional[ str ]=None ) -> Any'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2170,7 +2319,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'build_grounding_tools( self, **args ) -> List[ Dict[ str, Any ] ]'
+			exception.method = 'build_grounding_tools( self, grounded: bool=False, image_search: bool=False ) -> List[ Dict[ str, Any ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2265,7 +2414,7 @@ class Images( Gemini ):
 			
 			steps = self.interaction.steps or [ ]
 			for step in steps:
-				step_type = str( step.type or '' ).strip( )
+				step_type = ( step.type or '' ).strip( )
 				if step_type != 'google_search_result':
 					continue
 				
@@ -2320,21 +2469,43 @@ class Images( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			self.prompt = prompt
 			if model not in self.model_options:
 				raise ValueError( 'Unsupported image model.' )
 			self.model = model
 			self.aspect_ratio = aspect
-			validate_number( 'number', number, 0, 1, integer=True )
+			if number is not None and not isinstance( number, int ):
+				raise TypeError( f'Invalid type for number. Expected {int}.' )
 			throw_if( 'number', number )
+			if isinstance( number, bool ):
+				raise ValueError( 'number must be a finite number.' )
+			if number < 0:
+				raise ValueError( 'number must be at least 0.' )
+			if number > 1:
+				raise ValueError( 'number cannot exceed 1.' )
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.number = number
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
@@ -2345,8 +2516,11 @@ class Images( Gemini ):
 				raise ValueError( 'Search grounding is unavailable for this model.' )
 			if image_search and not self.supports_image_search( self.model ):
 				raise ValueError( 'Image search is unavailable for this model.' )
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			self.input_content = self.build_image_input( prompt=self.prompt, path=path )
 			self.generation_config = self.build_generation_config( temperature=temperature,
@@ -2382,7 +2556,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'execute_interaction( self, **args ) -> Any'
+			exception.method = 'execute_interaction( self, prompt: str, model: str, path: Optional[ str ]=None, aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, image_only: bool=False, grounded: bool=False, image_search: bool=False ) -> Any'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2473,7 +2647,8 @@ class Images( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			self.interaction = self.execute_interaction( prompt=prompt, model=model, path=None,
+			self.prompt = prompt
+			self.interaction = self.execute_interaction( prompt=self.prompt, model=model, path=None,
 				aspect=aspect, number=number, temperature=temperature, top_p=top_p,
 				frequency=frequency, presence=presence, max_tokens=max_tokens,
 				resolution=resolution, instruct=instruct, output_mime_type=output_mime_type,
@@ -2485,7 +2660,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'generate( self, **args ) -> Optional[ PIL.Image.Image ]'
+			exception.method = "generate( self, prompt: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]"
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2525,8 +2700,11 @@ class Images( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2541,7 +2719,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'analyze( self, **args ) ->  Optional[ str ]'
+			exception.method = "analyze( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) ->  Optional[ str ]"
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2581,8 +2759,11 @@ class Images( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.file_path = path
 			self.interaction = self.execute_interaction( prompt=self.prompt, model=model,
@@ -2597,7 +2778,7 @@ class Images( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Images'
-			exception.method = 'edit( self, **args ) -> Optional[ PIL.Image.Image ]'
+			exception.method = "edit( self, prompt: str, path: str, model: str='gemini-3.1-flash-image', aspect: Optional[ str ]=None, number: int=1, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, resolution: Optional[ str ]=None, instruct: Optional[ str ]=None, output_mime_type: Optional[ str ]=None, response_modalities: Optional[ str ]=None, grounded: bool=False, image_search: bool=False ) -> Optional[ PIL.Image.Image ]"
 			Logger( ).write( exception )
 			raise exception
 
@@ -2768,7 +2949,7 @@ class Embeddings( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Embeddings'
-			exception.method = 'normalize_contents( self, text: str | List[str] ) -> str | List[str]'
+			exception.method = 'normalize_contents( self, text: Union[ str, List[ str ] ] ) -> Union[ str, List[ str ] ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2793,8 +2974,11 @@ class Embeddings( Gemini ):
 			ValueError: Raised when ``model`` is missing.
 		"""
 		try:
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			if model not in self.model_options or task_type not in self.task_options:
 				raise ValueError( 'Unsupported embedding model or task.' )
 			if not isinstance( title, str ) or (title and task_type != 'RETRIEVAL_DOCUMENT'):
@@ -2819,7 +3003,7 @@ class Embeddings( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Embeddings'
-			exception.method = 'build_embedding_config( self, **args ) -> EmbedContentConfig'
+			exception.method = "build_embedding_config( self, model: str, dimensions: int=0, task_type: str='', title: str='' ) -> EmbedContentConfig"
 			Logger( ).write( exception )
 			raise exception
 	
@@ -2888,8 +3072,11 @@ class Embeddings( Gemini ):
 			if text is not None and not isinstance( text, (str, list) ):
 				raise TypeError( f'Invalid type for text. Expected {(str, list)}.' )
 			throw_if( 'text', text )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			if encoding_format != 'float':
 				raise ValueError( 'The Gemini embeddings API returns float vectors only.' )
 			
@@ -2909,8 +3096,11 @@ class Embeddings( Gemini ):
 					elif self.task_type:
 						chunk = f'task: {tasks[ self.task_type ]} | query: {chunk}'
 					self.contents.append( Content( parts=[ Part( text=chunk ) ] ) )
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			self.response = self.client.models.embed_content( model=self.model,
@@ -2921,7 +3111,7 @@ class Embeddings( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Embeddings'
-			exception.method = 'create( self, **args ) -> Union[ List[ float ], List[ List[ float ] ] ]'
+			exception.method = "create( self, text: Union[ str, List[ str ] ], model: str='gemini-embedding-2', dimensions: int=0, task_type: str='', title: str='', encoding_format: str='float' ) -> Union[ List[ float ], List[ List[ float ] ] ]"
 			Logger( ).write( exception )
 			raise exception
 
@@ -3079,12 +3269,29 @@ class TTS( Gemini ):
 			if pcm_data is not None and not isinstance( pcm_data, bytes ):
 				raise TypeError( f'Invalid type for pcm_data. Expected {bytes}.' )
 			throw_if( 'pcm_data', pcm_data )
-			validate_number( 'rate', rate, 1, integer=True )
+			if rate is not None and not isinstance( rate, int ):
+				raise TypeError( f'Invalid type for rate. Expected {int}.' )
 			throw_if( 'rate', rate )
-			validate_number( 'channels', channels, 1, integer=True )
+			if isinstance( rate, bool ):
+				raise ValueError( 'rate must be a finite number.' )
+			if rate < 1:
+				raise ValueError( 'rate must be at least 1.' )
+			if channels is not None and not isinstance( channels, int ):
+				raise TypeError( f'Invalid type for channels. Expected {int}.' )
 			throw_if( 'channels', channels )
-			validate_number( 'sample_width', sample_width, 1, 4, integer=True )
+			if isinstance( channels, bool ):
+				raise ValueError( 'channels must be a finite number.' )
+			if channels < 1:
+				raise ValueError( 'channels must be at least 1.' )
+			if sample_width is not None and not isinstance( sample_width, int ):
+				raise TypeError( f'Invalid type for sample_width. Expected {int}.' )
 			throw_if( 'sample_width', sample_width )
+			if isinstance( sample_width, bool ):
+				raise ValueError( 'sample_width must be a finite number.' )
+			if sample_width < 1:
+				raise ValueError( 'sample_width must be at least 1.' )
+			if sample_width > 4:
+				raise ValueError( 'sample_width cannot exceed 4.' )
 			self.pcm_data = pcm_data
 			self.sample_rate = rate
 			self.channel_count = channels
@@ -3101,7 +3308,7 @@ class TTS( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = 'to_wave_bytes( self, **args ) -> bytes'
+			exception.method = 'to_wave_bytes( self, pcm_data: bytes, rate: int=24000, channels: int=1, sample_width: int=2 ) -> bytes'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3162,8 +3369,13 @@ class TTS( Gemini ):
 					raise TypeError( f'Invalid type for instruct. Expected {str}.' )
 				throw_if( 'instruct', instruct )
 			if speed is not None:
-				validate_number( 'speed', speed, 0 )
+				if not isinstance( speed, (int, float) ):
+					raise TypeError( f'Invalid type for speed. Expected {(int, float)}.' )
 				throw_if( 'speed', speed )
+				if isinstance( speed, bool ) or (isinstance( speed, float ) and not math.isfinite( speed )):
+					raise ValueError( 'speed must be a finite number.' )
+				if speed < 0:
+					raise ValueError( 'speed must be at least 0.' )
 			self.text = text
 			self.speed = speed
 			self.instructions = instruct
@@ -3186,7 +3398,7 @@ class TTS( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = 'normalize_tts_prompt( self, **args ) -> str'
+			exception.method = 'normalize_tts_prompt( self, text: str, speed: Optional[ float ]=None, instruct: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3211,21 +3423,27 @@ class TTS( Gemini ):
 			ValueError: Raised when ``voice`` is missing.
 		"""
 		try:
-			validate_identifier( 'voice', voice )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
+			if voice is not None and not isinstance( voice, str ):
+				raise TypeError( f'Invalid type for voice. Expected {str}.' )
 			throw_if( 'voice', voice )
-			self.voice = voice
-			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
+			if voice != voice.strip( ):
+				raise ValueError( 'voice contains surrounding whitespace.' )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = config
+			self.generation_config = self.sampling_config( )
+			self.voice = voice
 			self.generation_config[ 'speech_config' ] = [ { 'voice': self.voice } ]
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
+			exception.method = 'build_generation_config( self, voice: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3264,15 +3482,30 @@ class TTS( Gemini ):
 			throw_if( 'text', text )
 			self.text = text
 			if filepath is not None:
-				validate_identifier( 'filepath', filepath )
+				if not isinstance( filepath, str ):
+					raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 				throw_if( 'filepath', filepath )
+				if filepath != filepath.strip( ):
+					raise ValueError( 'filepath contains surrounding whitespace.' )
 			self.audio_path = filepath
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presense is not None:
-				validate_number( 'presense', presense, 0, 0 )
+				if not isinstance( presense, (int, float) ):
+					raise TypeError( f'Invalid type for presense. Expected {(int, float)}.' )
 				throw_if( 'presense', presense )
+				if isinstance( presense, bool ) or (isinstance( presense, float ) and not math.isfinite( presense )):
+					raise ValueError( 'presense must be a finite number.' )
+				if presense != 0:
+					limit = 'must be at least' if presense < 0 else 'cannot exceed'
+					raise ValueError( f'presense {limit} 0.' )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presense
 			
@@ -3292,8 +3525,11 @@ class TTS( Gemini ):
 			self.generation_config = self.build_generation_config( voice=self.voice,
 				temperature=temperature, top_p=top_p, max_tokens=max_tokens )
 			
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			
 			self.client = genai.Client( vertexai=False, api_key=self.api_key, http_options=self.http_options )
 			
@@ -3335,77 +3571,9 @@ class TTS( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'TTS'
-			exception.method = 'create_speech( self, **args ) -> Union[ bytes, str ]'
+			exception.method = "create_speech( self, text: str, filepath: Optional[ str ]=None, model: str='gemini-3.8-flash-tts', format: str='audio/wav', speed: Optional[ float ]=None, voice: Optional[ str ]=None, frequency: Optional[ float ]=None, presense: Optional[ float ]=None, max_tokens: Optional[ int ]=None, instruct: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None ) -> Union[ bytes, str ]"
 			Logger( ).write( exception )
 			raise exception
-def execute_audio_interaction( provider: Union[ Transcription, Translation ] ) -> None:
-	"""Execute a prepared audio request.
-
-	Purpose:
-		Upload audio, wait for processing and release the temporary file on exit.
-
-	Args:
-		provider (Union[Transcription, Translation]): Configured audio wrapper.
-
-	Returns:
-		None: Stores the response on the wrapper.
-
-	Raises:
-		Error: The provider or its request is invalid.
-	"""
-	try:
-		if provider is not None and not isinstance( provider, (Transcription, Translation) ):
-			raise TypeError( f'Invalid type for provider. Expected {(Transcription, Translation)}.' )
-		throw_if( 'provider', provider )
-		provider.client = genai.Client( vertexai=False, api_key=provider.api_key, http_options=provider.http_options )
-		provider.uploaded_file = provider.client.files.upload( file=provider.file_path, config={ 'mime_type': provider.mime_type } )
-		try:
-			deadline = time.monotonic( ) + 120
-			while provider.uploaded_file.state == types.FileState.PROCESSING:
-				if time.monotonic( ) >= deadline:
-					raise TimeoutError( 'Audio processing timed out.' )
-				time.sleep( 2 )
-				provider.uploaded_file = provider.client.files.get( name=provider.uploaded_file.name )
-			if provider.uploaded_file.state != types.FileState.ACTIVE:
-				raise ValueError( 'Audio processing failed.' )
-			file_uri = provider.uploaded_file.uri
-			validate_identifier( 'file_uri', file_uri )
-			throw_if( 'file_uri', file_uri )
-			provider.file_uri = file_uri
-			provider.uploaded_mime_type = provider.uploaded_file.mime_type or provider.mime_type
-
-			provider.request = { 'model': provider.model,
-				'input': [ { 'type': 'text', 'text': provider.prompt, },
-					{ 'type': 'audio', 'uri': provider.file_uri,
-						'mime_type': provider.uploaded_mime_type, }, ],
-				'response_format': { 'type': 'text', }, 'store': False, }
-			if provider.instructions:
-				provider.request[ 'system_instruction' ] = provider.instructions
-
-			if provider.generation_config:
-				provider.request[ 'generation_config' ] = (provider.generation_config)
-
-			provider.interaction = provider.client.interactions.create( **provider.request )
-			provider.response = provider.interaction
-			provider.content_response = provider.interaction
-		finally:
-			try:
-				provider.client.files.delete( name=provider.uploaded_file.name )
-			except Exception as cleanup_error:
-				exception = Error( cleanup_error )
-				exception.module = 'gemini'
-				exception.cause = type( provider ).__name__
-				exception.method = 'execute_audio_interaction( provider ) -> None [cleanup]'
-				Logger( ).write( exception )
-	except Exception as e:
-		exception = Error( e )
-		exception.module = 'gemini'
-		exception.cause = type( provider ).__name__
-		exception.method = 'execute_audio_interaction( provider ) -> None'
-		Logger( ).write( exception )
-		raise exception
-
-
 class Transcription( Gemini ):
 	"""Gemini audio-transcription wrapper.
 
@@ -3557,8 +3725,11 @@ class Transcription( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
 			self.mime_type = mime_type
 			file_suffix = Path( self.file_path ).suffix.lower( )
@@ -3574,7 +3745,7 @@ class Transcription( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'normalize_mime_type( self, **args ) -> str'
+			exception.method = 'normalize_mime_type( self, path: str, mime_type: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3598,10 +3769,20 @@ class Transcription( Gemini ):
 		"""
 		try:
 			self.language = language
-			validate_number( 'start_time', start_time, 0 )
+			if start_time is not None and not isinstance( start_time, (int, float) ):
+				raise TypeError( f'Invalid type for start_time. Expected {(int, float)}.' )
 			throw_if( 'start_time', start_time )
-			validate_number( 'end_time', end_time, 0 )
+			if isinstance( start_time, bool ) or (isinstance( start_time, float ) and not math.isfinite( start_time )):
+				raise ValueError( 'start_time must be a finite number.' )
+			if start_time < 0:
+				raise ValueError( 'start_time must be at least 0.' )
+			if end_time is not None and not isinstance( end_time, (int, float) ):
+				raise TypeError( f'Invalid type for end_time. Expected {(int, float)}.' )
 			throw_if( 'end_time', end_time )
+			if isinstance( end_time, bool ) or (isinstance( end_time, float ) and not math.isfinite( end_time )):
+				raise ValueError( 'end_time must be a finite number.' )
+			if end_time < 0:
+				raise ValueError( 'end_time must be at least 0.' )
 			if end_time and end_time <= start_time:
 				raise ValueError( 'Audio end time must follow start time.' )
 			self.start_time = start_time
@@ -3635,7 +3816,7 @@ class Transcription( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'build_prompt( self, **args ) -> str'
+			exception.method = 'build_prompt( self, language: Optional[ str ]=None, start_time: float=0.0, end_time: float=0.0 ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3658,17 +3839,20 @@ class Transcription( Gemini ):
 			Error: Raised when configuration construction fails.
 		"""
 		try:
-			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = config
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[str, Any]'
+			exception.method = 'build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3702,22 +3886,40 @@ class Transcription( Gemini ):
 			ValueError: Raised when required input is missing or the transcript is empty.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			self.model = model
 			self.language = language
 			self.mime_type = mime_type
 			active_temperature = (temperature if temperature is not None else self.temperature)
 			active_top_p = top_p if top_p is not None else self.top_p
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
@@ -3729,8 +3931,11 @@ class Transcription( Gemini ):
 				end_time=end_time )
 			self.generation_config = self.build_generation_config( temperature=active_temperature,
 				top_p=active_top_p, max_tokens=active_max_tokens )
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			
 			execute_audio_interaction( self )
 			self.transcript = ( self.interaction.output_text or '' ).strip( )
@@ -3743,7 +3948,7 @@ class Transcription( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Transcription'
-			exception.method = 'transcribe( self, **args ) -> str'
+			exception.method = "transcribe( self, path: str, model: str='gemini-3.6-flash', language: Optional[ str ]=None, mime_type: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, start_time: float=0.0, end_time: float=0.0, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -3900,8 +4105,11 @@ class Translation( Gemini ):
 			ValueError: Raised when ``path`` is missing.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			self.file_path = path
 			self.mime_type = mime_type
 			file_suffix = Path( self.file_path ).suffix.lower( )
@@ -3917,7 +4125,7 @@ class Translation( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'normalize_mime_type( self, **args ) -> str'
+			exception.method = 'normalize_mime_type( self, path: str, mime_type: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -3942,14 +4150,27 @@ class Translation( Gemini ):
 			ValueError: Raised when ``target_language`` is missing.
 		"""
 		try:
-			validate_identifier( 'target_language', target_language )
+			if target_language is not None and not isinstance( target_language, str ):
+				raise TypeError( f'Invalid type for target_language. Expected {str}.' )
 			throw_if( 'target_language', target_language )
+			if target_language != target_language.strip( ):
+				raise ValueError( 'target_language contains surrounding whitespace.' )
 			self.target_language = target_language
 			self.source_language = source_language
-			validate_number( 'start_time', start_time, 0 )
+			if start_time is not None and not isinstance( start_time, (int, float) ):
+				raise TypeError( f'Invalid type for start_time. Expected {(int, float)}.' )
 			throw_if( 'start_time', start_time )
-			validate_number( 'end_time', end_time, 0 )
+			if isinstance( start_time, bool ) or (isinstance( start_time, float ) and not math.isfinite( start_time )):
+				raise ValueError( 'start_time must be a finite number.' )
+			if start_time < 0:
+				raise ValueError( 'start_time must be at least 0.' )
+			if end_time is not None and not isinstance( end_time, (int, float) ):
+				raise TypeError( f'Invalid type for end_time. Expected {(int, float)}.' )
 			throw_if( 'end_time', end_time )
+			if isinstance( end_time, bool ) or (isinstance( end_time, float ) and not math.isfinite( end_time )):
+				raise ValueError( 'end_time must be a finite number.' )
+			if end_time < 0:
+				raise ValueError( 'end_time must be at least 0.' )
 			if end_time and end_time <= start_time:
 				raise ValueError( 'Audio end time must follow start time.' )
 			self.start_time = start_time
@@ -3983,7 +4204,7 @@ class Translation( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'build_prompt( self, **args ) -> str'
+			exception.method = 'build_prompt( self, target_language: str, source_language: Optional[ str ]=None, start_time: float=0.0, end_time: float=0.0 ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -4006,17 +4227,20 @@ class Translation( Gemini ):
 			Error: Raised when configuration construction fails.
 		"""
 		try:
-			config = build_sampling_config( temperature, top_p, max_tokens, self.stops )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
-			self.generation_config = config
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
+			exception.method = 'build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: int=0 ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -4051,25 +4275,46 @@ class Translation( Gemini ):
 			ValueError: Raised when required input is missing or the translation is empty.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
-			validate_identifier( 'target_language', target_language )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
+			if target_language is not None and not isinstance( target_language, str ):
+				raise TypeError( f'Invalid type for target_language. Expected {str}.' )
 			throw_if( 'target_language', target_language )
+			if target_language != target_language.strip( ):
+				raise ValueError( 'target_language contains surrounding whitespace.' )
 			self.file_path = path
 			self.target_language = target_language
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			self.model = model
 			self.source_language = source_language
 			self.mime_type = mime_type
 			active_temperature = (temperature if temperature is not None else self.temperature)
 			active_top_p = top_p if top_p is not None else self.top_p
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.frequency_penalty = (
 				frequency if frequency is not None else self.frequency_penalty)
 			self.presence_penalty = (presence if presence is not None else self.presence_penalty)
@@ -4082,8 +4327,11 @@ class Translation( Gemini ):
 				end_time=end_time )
 			self.generation_config = self.build_generation_config( temperature=active_temperature,
 				top_p=active_top_p, max_tokens=active_max_tokens )
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			execute_audio_interaction( self )
 			self.translation = ( self.interaction.output_text or '' ).strip( )
 			if not self.translation:
@@ -4094,7 +4342,7 @@ class Translation( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Translation'
-			exception.method = 'translate( self, **args ) -> str'
+			exception.method = "translate( self, path: str, target_language: str, model: str='gemini-3.6-flash', source_language: Optional[ str ]=None, mime_type: Optional[ str ]=None, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, start_time: float=0.0, end_time: float=0.0, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -4225,7 +4473,7 @@ class Files( Gemini ):
 		Returns:
 			List[str]: Cached Gemini file resource names.
 		"""
-		return list( self.files )
+		return self.files.copy( )
 
 	@property
 	def model_options( self ) -> List[ str ]:
@@ -4326,8 +4574,11 @@ class Files( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			self.client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=self.http_options )
@@ -4356,10 +4607,12 @@ class Files( Gemini ):
 			Error: Raised when validation or MIME-type resolution fails.
 		"""
 		try:
-			import mimetypes
 
-			validate_identifier( 'filepath', filepath )
+			if filepath is not None and not isinstance( filepath, str ):
+				raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 			throw_if( 'filepath', filepath )
+			if filepath != filepath.strip( ):
+				raise ValueError( 'filepath contains surrounding whitespace.' )
 			self.file_path = filepath
 			self.mime_type = mimetypes.guess_type( self.file_path )[ 0 ]
 
@@ -4406,10 +4659,13 @@ class Files( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			validate_identifier( 'filepath', filepath )
+			if filepath is not None and not isinstance( filepath, str ):
+				raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 			throw_if( 'filepath', filepath )
+			if filepath != filepath.strip( ):
+				raise ValueError( 'filepath contains surrounding whitespace.' )
 			if name is not None:
-				if name is not None and not isinstance( name, str ):
+				if not isinstance( name, str ):
 					raise TypeError( f'Invalid type for name. Expected {str}.' )
 				throw_if( 'name', name )
 			self.file_path = filepath
@@ -4432,7 +4688,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'upload( self, **args ) -> File'
+			exception.method = 'upload( self, filepath: str, name: Optional[ str ]=None ) -> File'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4524,17 +4780,16 @@ class Files( Gemini ):
 				for blob in self.bucket.list_blobs(
 					prefix=self.prefix )
 			]
-			self.file_list = list( self.files )
+			self.file_list = self.files.copy( )
 			self.response = self.file_list
 			return self.file_list
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'list( self, **args ) -> List[ str ]'
+			exception.method = "list( self, model: str='gemini-3.6-flash', top_p: float=0.8, top_k: int=50, temperature: float=0.5, frequency: float=0.0, presence: float=0.0, max_tokens: int=8192, tool_choice: str='auto', stops: Optional[ List[ str ] ]=None, tools: Optional[ List[ str ] ]=None, domains: Optional[ List[ str ] ]=None, modalities: Optional[ List[ str ] ]=None, media_resolution: str='media_resolution_medium' ) -> List[ str ]"
 			Logger( ).write( exception )
 			raise exception
-
 
 	def retrieve( self, file_id: str ) -> File:
 		"""Retrieve a Gemini file resource.
@@ -4584,20 +4839,26 @@ class Files( Gemini ):
 
 		Returns:
 			Dict[str, Any]: Interactions generation configuration.
+
+		Raises:
+			Error: A sampling setting or stop sequence is invalid.
 		"""
 		try:
-			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.max_tokens = max_tokens
 			self.stops = stops if stops is not None else [ ]
-			self.generation_config = config
+			self.generation_config = self.sampling_config( )
 			return self.generation_config
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'build_generation_config( self, **args ) -> Dict[ str, Any ]'
+			exception.method = 'build_generation_config( self, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None ) -> Dict[ str, Any ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4617,15 +4878,16 @@ class Files( Gemini ):
 			Error: Raised when validation or file encoding fails.
 		"""
 		try:
-			validate_identifier( 'filepath', filepath )
+			if filepath is not None and not isinstance( filepath, str ):
+				raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 			throw_if( 'filepath', filepath )
+			if filepath != filepath.strip( ):
+				raise ValueError( 'filepath contains surrounding whitespace.' )
 			self.file_path = filepath
 			self.mime_type = self.normalize_mime_type(
 				self.file_path )
 			path = Path( self.file_path )
 			if path.suffix.lower( ) == '.docx':
-				from zipfile import ZipFile
-				from xml.etree import ElementTree
 				with ZipFile( path ) as archive:
 					if archive.getinfo( 'word/document.xml' ).file_size > 50_000_000:
 						raise ValueError( 'Document text exceeds the inline size limit.' )
@@ -4688,17 +4950,32 @@ class Files( Gemini ):
 			if filepaths is not None and not isinstance( filepaths, list ):
 				raise TypeError( f'Invalid type for filepaths. Expected {list}.' )
 			throw_if( 'filepaths', filepaths )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.file_paths = filepaths
 			self.model = model
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.instructions = instruct
@@ -4743,7 +5020,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'execute_document_interaction( self, **args ) -> str'
+			exception.method = 'execute_document_interaction( self, prompt: str, filepaths: List[ str ], model: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -4775,11 +5052,15 @@ class Files( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'filepath', filepath )
+			if filepath is not None and not isinstance( filepath, str ):
+				raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 			throw_if( 'filepath', filepath )
+			if filepath != filepath.strip( ):
+				raise ValueError( 'filepath contains surrounding whitespace.' )
 			self.file_path = filepath
+			self.prompt = prompt
 			return self.execute_document_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				filepaths=[ self.file_path ],
 				model=model,
 				temperature=temperature,
@@ -4793,7 +5074,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'summarize( self, **args ) -> str'
+			exception.method = "summarize( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -4825,11 +5106,15 @@ class Files( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'filepath', filepath )
+			if filepath is not None and not isinstance( filepath, str ):
+				raise TypeError( f'Invalid type for filepath. Expected {str}.' )
 			throw_if( 'filepath', filepath )
+			if filepath != filepath.strip( ):
+				raise ValueError( 'filepath contains surrounding whitespace.' )
 			self.file_path = filepath
+			self.prompt = prompt
 			return self.execute_document_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				filepaths=[ self.file_path ],
 				model=model,
 				temperature=temperature,
@@ -4843,7 +5128,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'search( self, **args ) -> str'
+			exception.method = "search( self, prompt: str, filepath: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -4877,8 +5162,9 @@ class Files( Gemini ):
 			if filepaths is not None and not isinstance( filepaths, list ):
 				raise TypeError( f'Invalid type for filepaths. Expected {list}.' )
 			throw_if( 'filepaths', filepaths )
+			self.prompt = prompt
 			return self.execute_document_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				filepaths=filepaths,
 				model=model,
 				temperature=temperature,
@@ -4892,7 +5178,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'survey( self, **args ) -> str'
+			exception.method = "survey( self, prompt: str, filepaths: List[ str ], model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -4924,10 +5210,16 @@ class Files( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
-			validate_identifier( 'tool_type', tool_type )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			if tool_type is not None and not isinstance( tool_type, str ):
+				raise TypeError( f'Invalid type for tool_type. Expected {str}.' )
 			throw_if( 'tool_type', tool_type )
+			if tool_type != tool_type.strip( ):
+				raise ValueError( 'tool_type contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.model = model
 			if tool_type not in (
@@ -4936,11 +5228,23 @@ class Files( Gemini ):
 					f'Unsupported grounding tool: {tool_type}' )
 			self.tool_type = tool_type
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.frequency_penalty = frequency
 			self.presence_penalty = presence
 			self.instructions = instruct
@@ -4977,7 +5281,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'execute_grounded_interaction( self, **args ) -> str'
+			exception.method = 'execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5008,8 +5312,9 @@ class Files( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
+			self.prompt = prompt
 			return self.execute_grounded_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				model=model,
 				tool_type='google_search',
 				temperature=temperature,
@@ -5023,7 +5328,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'web_search( self, **args ) -> str'
+			exception.method = "web_search( self, prompt: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -5054,8 +5359,9 @@ class Files( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
+			self.prompt = prompt
 			return self.execute_grounded_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				model=model,
 				tool_type='google_maps',
 				temperature=temperature,
@@ -5069,7 +5375,7 @@ class Files( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'Files'
-			exception.method = 'search_maps( self, **args ) -> str'
+			exception.method = "search_maps( self, prompt: str, model: str='gemini-3.6-flash', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -5106,7 +5412,6 @@ class Files( Gemini ):
 			exception.method = 'delete( self, file_id: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-
 
 class FileSearch( Gemini ):
 	"""Gemini File Search Store wrapper.
@@ -5175,8 +5480,11 @@ class FileSearch( Gemini ):
 			Error: Raised when API-key validation or client creation fails.
 		"""
 		try:
-			validate_identifier( 'api_key', self.api_key )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			self.client = genai.Client( vertexai=False, api_key=self.api_key )
 			return self.client
 		except Exception as e:
@@ -5242,8 +5550,11 @@ class FileSearch( Gemini ):
 			Error: Raised when validation or creation fails.
 		"""
 		try:
-			validate_identifier( 'name', name )
+			if name is not None and not isinstance( name, str ):
+				raise TypeError( f'Invalid type for name. Expected {str}.' )
 			throw_if( 'name', name )
+			if name != name.strip( ):
+				raise ValueError( 'name contains surrounding whitespace.' )
 			self.store_name = name
 			self.client = self.create_client( )
 			self.response = self.client.file_search_stores.create(
@@ -5306,7 +5617,7 @@ class FileSearch( Gemini ):
 		"""
 		try:
 			self.refresh_collections( )
-			return list( self.stores )
+			return self.stores.copy( )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -5333,8 +5644,11 @@ class FileSearch( Gemini ):
 			Error: If validation or the provider operation fails.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			if store_id is not None and not isinstance( store_id, str ):
 				raise TypeError( f'Invalid type for store_id. Expected {str}.' )
 			throw_if( 'store_id', store_id )
@@ -5367,7 +5681,7 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = 'upload( self, **args ) -> str'
+			exception.method = 'upload( self, path: str, store_id: str, name: str="" ) -> str'
 			Logger( ).write( exception )
 			raise exception
 	
@@ -5408,10 +5722,9 @@ class FileSearch( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'FileSearch'
-			exception.method = 'delete( self, **args ) -> bool'
+			exception.method = 'delete( self, store_id: str, force: bool=True ) -> bool'
 			Logger( ).write( exception )
 			raise exception
-
 
 class CloudBuckets( Gemini ):
 	"""Google Cloud Storage bucket wrapper.
@@ -5552,7 +5865,6 @@ class CloudBuckets( Gemini ):
 			exception.method = 'create_storage_client( self ) -> storage.Client'
 			Logger( ).write( exception )
 			raise exception
-
 
 	def create_bucket( self, bucket: str ) -> storage.Bucket:
 		"""Create a bucket in the configured project..
@@ -5698,8 +6010,11 @@ class CloudBuckets( Gemini ):
 			throw_if( 'bucket', bucket )
 			if not re.fullmatch( r'[^/]+', bucket ):
 				raise ValueError( 'Invalid resource name for bucket.' )
-			validate_identifier( 'name', name )
+			if name is not None and not isinstance( name, str ):
+				raise TypeError( f'Invalid type for name. Expected {str}.' )
 			throw_if( 'name', name )
+			if name != name.strip( ):
+				raise ValueError( 'name contains surrounding whitespace.' )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5714,7 +6029,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'create( self, **args ) -> Blob'
+			exception.method = 'create( self, bucket: str, name: str ) -> Blob'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5736,8 +6051,11 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or upload fails.
 		"""
 		try:
-			validate_identifier( 'path', path )
+			if path is not None and not isinstance( path, str ):
+				raise TypeError( f'Invalid type for path. Expected {str}.' )
 			throw_if( 'path', path )
+			if path != path.strip( ):
+				raise ValueError( 'path contains surrounding whitespace.' )
 			if bucket is not None and not isinstance( bucket, str ):
 				raise TypeError( f'Invalid type for bucket. Expected {str}.' )
 			throw_if( 'bucket', bucket )
@@ -5761,7 +6079,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'upload( self, **args ) -> Blob'
+			exception.method = 'upload( self, path: str, bucket: str, name: Optional[ str ]=None ) -> Blob'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5787,8 +6105,11 @@ class CloudBuckets( Gemini ):
 			throw_if( 'bucket', bucket )
 			if not re.fullmatch( r'[^/]+', bucket ):
 				raise ValueError( 'Invalid resource name for bucket.' )
-			validate_identifier( 'name', name )
+			if name is not None and not isinstance( name, str ):
+				raise TypeError( f'Invalid type for name. Expected {str}.' )
 			throw_if( 'name', name )
+			if name != name.strip( ):
+				raise ValueError( 'name contains surrounding whitespace.' )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -5801,7 +6122,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'retrieve( self, **args ) -> Optional[ Blob ]'
+			exception.method = 'retrieve( self, bucket: str, name: str ) -> Optional[ Blob ]'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5871,13 +6192,20 @@ class CloudBuckets( Gemini ):
 			Error: Raised when validation or execution fails.
 		"""
 		try:
+			previous_settings = ( self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config )
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
-			validate_identifier( 'model', model )
+			if model is not None and not isinstance( model, str ):
+				raise TypeError( f'Invalid type for model. Expected {str}.' )
 			throw_if( 'model', model )
-			validate_identifier( 'tool_type', tool_type )
+			if model != model.strip( ):
+				raise ValueError( 'model contains surrounding whitespace.' )
+			if tool_type is not None and not isinstance( tool_type, str ):
+				raise TypeError( f'Invalid type for tool_type. Expected {str}.' )
 			throw_if( 'tool_type', tool_type )
+			if tool_type != tool_type.strip( ):
+				raise ValueError( 'tool_type contains surrounding whitespace.' )
 			self.prompt = prompt
 			self.model = model
 			if tool_type not in (
@@ -5886,12 +6214,23 @@ class CloudBuckets( Gemini ):
 					f'Unsupported grounding tool: {tool_type}' )
 			self.tool_type = tool_type
 			if frequency is not None:
-				validate_number( 'frequency', frequency, 0, 0 )
+				if not isinstance( frequency, (int, float) ):
+					raise TypeError( f'Invalid type for frequency. Expected {(int, float)}.' )
 				throw_if( 'frequency', frequency )
+				if isinstance( frequency, bool ) or (isinstance( frequency, float ) and not math.isfinite( frequency )):
+					raise ValueError( 'frequency must be a finite number.' )
+				if frequency != 0:
+					limit = 'must be at least' if frequency < 0 else 'cannot exceed'
+					raise ValueError( f'frequency {limit} 0.' )
 			if presence is not None:
-				validate_number( 'presence', presence, 0, 0 )
+				if not isinstance( presence, (int, float) ):
+					raise TypeError( f'Invalid type for presence. Expected {(int, float)}.' )
 				throw_if( 'presence', presence )
-			config = build_sampling_config( temperature, top_p, max_tokens, stops if stops is not None else [ ] )
+				if isinstance( presence, bool ) or (isinstance( presence, float ) and not math.isfinite( presence )):
+					raise ValueError( 'presence must be a finite number.' )
+				if presence != 0:
+					limit = 'must be at least' if presence < 0 else 'cannot exceed'
+					raise ValueError( f'presence {limit} 0.' )
 			self.temperature = temperature
 			self.top_p = top_p
 			self.frequency_penalty = frequency
@@ -5900,9 +6239,12 @@ class CloudBuckets( Gemini ):
 			self.stops = stops if stops is not None else [ ]
 			self.instructions = instruct
 
-			self.generation_config = config
-			validate_identifier( 'api_key', self.api_key )
+			self.generation_config = self.sampling_config( )
+			if self.api_key is not None and not isinstance( self.api_key, str ):
+				raise TypeError( f'Invalid type for api_key. Expected {str}.' )
 			throw_if( 'api_key', self.api_key )
+			if self.api_key != self.api_key.strip( ):
+				raise ValueError( 'api_key contains surrounding whitespace.' )
 			self.genai_client = genai.Client( vertexai=False,
 				api_key=self.api_key,
 				http_options=types.HttpOptions(
@@ -5930,10 +6272,13 @@ class CloudBuckets( Gemini ):
 			self.output_text = output_text
 			return self.output_text
 		except Exception as e:
+			self.temperature, self.top_p, self.max_tokens, self.stops, self.generation_config = previous_settings
+			if isinstance( e, Error ):
+				raise
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'execute_grounded_interaction( self, **args ) -> str'
+			exception.method = 'execute_grounded_interaction( self, prompt: str, model: str, tool_type: str, temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str'
 			Logger( ).write( exception )
 			raise exception
 
@@ -5964,8 +6309,9 @@ class CloudBuckets( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
+			self.prompt = prompt
 			return self.execute_grounded_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				model=model,
 				tool_type='google_search',
 				temperature=temperature,
@@ -5979,7 +6325,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'web_search( self, **args ) -> str'
+			exception.method = "web_search( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -6010,8 +6356,9 @@ class CloudBuckets( Gemini ):
 			if prompt is not None and not isinstance( prompt, str ):
 				raise TypeError( f'Invalid type for prompt. Expected {str}.' )
 			throw_if( 'prompt', prompt )
+			self.prompt = prompt
 			return self.execute_grounded_interaction(
-				prompt=prompt,
+				prompt=self.prompt,
 				model=model,
 				tool_type='google_maps',
 				temperature=temperature,
@@ -6025,7 +6372,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'search_maps( self, **args ) -> str'
+			exception.method = "search_maps( self, prompt: str, model: str='gemini-3.5-flash-lite', temperature: Optional[ float ]=None, top_p: Optional[ float ]=None, frequency: Optional[ float ]=None, presence: Optional[ float ]=None, max_tokens: Optional[ int ]=None, stops: Optional[ List[ str ] ]=None, instruct: Optional[ str ]=None ) -> str"
 			Logger( ).write( exception )
 			raise exception
 
@@ -6051,8 +6398,11 @@ class CloudBuckets( Gemini ):
 			throw_if( 'bucket', bucket )
 			if not re.fullmatch( r'[^/]+', bucket ):
 				raise ValueError( 'Invalid resource name for bucket.' )
-			validate_identifier( 'name', name )
+			if name is not None and not isinstance( name, str ):
+				raise TypeError( f'Invalid type for name. Expected {str}.' )
 			throw_if( 'name', name )
+			if name != name.strip( ):
+				raise ValueError( 'name contains surrounding whitespace.' )
 			self.bucket_name = bucket
 			self.object_name = name
 			self.client = self.create_storage_client( )
@@ -6066,7 +6416,7 @@ class CloudBuckets( Gemini ):
 			exception = Error( e )
 			exception.module = 'gemini'
 			exception.cause = 'CloudBuckets'
-			exception.method = 'delete( self, **args ) -> bool'
+			exception.method = 'delete( self, bucket: str, name: str ) -> bool'
 			Logger( ).write( exception )
 			raise exception
 
