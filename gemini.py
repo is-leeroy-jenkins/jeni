@@ -733,7 +733,9 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_input( self, prompt: str, content: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None, max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
+	def build_input( self, prompt: str, content: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, urls: Optional[ List[ str ] ]=None,
+		max_urls: int=0 ) -> List[ Dict[ str, Any ] ]:
 		"""Build the complete Interactions input timeline.
 
 		Purpose:
@@ -788,7 +790,9 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0, top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
+	def build_generation_config( self, temperature: float=0.0, top_p: float=0.0,
+		top_k: int=0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None,
+		reasoning: str='', tool_choice: Optional[ str ]=None ) -> Dict[ str, Any ]:
 		"""Build the Interactions generation configuration.
 
 		Purpose:
@@ -889,7 +893,8 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_response_format( self, response_format: str='', response_schema: Any=None, modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
+	def build_response_format( self, response_format: str='', response_schema: Any=None,
+		modalities: Optional[ List[ str ] ]=None ) -> Optional[ Any ]:
 		"""Build the Interactions response format.
 
 		Purpose:
@@ -947,7 +952,8 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None, file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
+	def build_tools( self, tools: Optional[ List[ str ] ]=None, urls: Optional[ List[ str ] ]=None,
+		file_search_store_names: Optional[ List[ str ] ]=None ) -> List[ Dict[ str, Any ] ]:
 		"""Build Interactions server-side tools.
 
 		Purpose:
@@ -1294,7 +1300,16 @@ class Chat( Gemini ):
 			Logger( ).write( exception )
 			raise exception
 	
-	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0, top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0, max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='', response_format: str='', tools: Optional[ List[ str ] ]=None, tool_choice: Optional[ str ]=None, reasoning: str='', modalities: Optional[ List[ str ] ]=None, media_resolution: str='', context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='', urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='', safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None, stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
+	def generate_text( self, prompt: str, model: str, number: int=1, temperature: float=0.0,
+		top_p: float=0.0, top_k: int=0, frequency: float=0.0, presence: float=0.0,
+		max_tokens: int=0, stops: Optional[ List[ str ] ]=None, instruct: str='',
+		response_format: str='', tools: Optional[ List[ str ] ]=None,
+		tool_choice: Optional[ str ]=None, reasoning: str='',
+		modalities: Optional[ List[ str ] ]=None, media_resolution: str='',
+		context: Optional[ List[ Dict[ str, Any ] ] ]=None, content: str='',
+		urls: Optional[ List[ str ] ]=None, max_urls: int=0, response_schema: Any='',
+		safety_profile: str='', file_search_store_names: Optional[ List[ str ] ]=None,
+		stream: bool=False, stream_handler: Optional[ Callable[ [ str ], None ] ]=None ) -> str:
 		"""Generate text through the Gemini Interactions API.
 
 		Purpose:
