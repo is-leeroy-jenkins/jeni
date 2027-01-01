@@ -39,9 +39,11 @@ class AlignmentTests( unittest.TestCase ):
 		self.enterContext( patch.object( gemini.CloudBuckets, 'list_buckets', return_value=[ ] ) )
 		self.enterContext( patch.object( gemini.FileSearch, 'refresh_collections',
 			return_value={ 'Reports': 'fileSearchStores/reports' } ) )
+		self.get_history = gemini.Chat.get_structured_history
 		self.history = [ { 'type': 'model_output', 'content': [ ] } ]
 		self.enterContext( patch.object( gemini.Chat, 'get_structured_history', return_value=self.history ) )
 		self.enterContext( patch.object( gemini.Chat, 'get_grounding_sources', return_value=[ ] ) )
+		self.generate_text = gemini.Chat.generate_text
 		self.generate = self.enterContext( patch.object( gemini.Chat, 'generate_text', side_effect=self.respond ) )
 		self.app = AppTest.from_file( str( Path( 'app.py' ).resolve( ) ), default_timeout=30 )
 		self.render( )
@@ -134,6 +136,14 @@ class AlignmentTests( unittest.TestCase ):
 			self.render( )
 			self.assertEqual( self.generate.call_args.kwargs[ 'context' ], self.history )
 			self.assertEqual( len( app.session_state[ prefix + '_messages' ] ), 4 )
+			self.assertIn( 'Messages: Set', self.footer( ) )
+			if prefix == 'stores':
+				self.assertIn( 'Store: Reports', self.footer( ) )
+			app.button( key=prefix + '_clear_messages' ).click( )
+			self.render( )
+			self.assertEqual( app.session_state[ prefix + '_input' ], [ ] )
+			self.assertNotIn( 'Messages: Set', self.footer( ) )
+			self.assertIn( 'gemini-3.6-flash', self.footer( ) )
 
 	def test_image_prompt( self ) -> None:
 		"""Check prompt retention across a separate submit and button click."""
@@ -244,3 +254,157 @@ class AlignmentTests( unittest.TestCase ):
 				self.assertEqual( search.call_args.kwargs[ 'temperature' ], 0.4 )
 				self.assertFalse( Path( search.call_args.kwargs[ 'filepath' ] ).exists( ) )
 				self.assertFalse( Path( upload.call_args.args[ 0 ] ).exists( ) )
+
+	def footer( self ) -> str:
+		"""Return the rendered status bar for the active workflow."""
+		return next( element.value for element in self.app.markdown
+			if '<div class="boo-status-bar">' in element.value )
+
+	def test_reset_groups( self ) -> None:
+		"""Check that resetting one group preserves neighboring controls and messages."""
+		app = self.app
+		self.assertIn( gemini.Chat( ).model, self.footer( ) )
+		app.toggle( key='text_stream' ).set_value( True )
+		app.toggle( key='text_google_grounding' ).set_value( True )
+		app.text_input( key='text_stops_input' ).set_value( 'END' )
+		self.render( )
+		self.assertIn( 'Stream: On', self.footer( ) )
+		self.assertNotIn( 'Temp:', self.footer( ) )
+		app.button( key='reset_text_response' ).click( )
+		self.render( )
+		self.assertFalse( app.toggle( key='text_stream' ).value )
+		self.assertFalse( app.text_input( key='text_stops_input' ).value )
+		self.assertIn( 'Google Search: On', self.footer( ) )
+		app.radio[ 0 ].set_value( 'Files' )
+		self.render( )
+		app.text_input( key='files_stops_input' ).set_value( 'STOP' )
+		app.slider( key='files_temperature' ).set_value( 0.5 )
+		app.session_state[ 'files_messages' ] = [ { 'role': 'user', 'content': 'Example' } ]
+		app.session_state[ 'last_answer' ] = 'Unrelated answer'
+		self.render( )
+		app.button( key='reset_files_response' ).click( )
+		self.render( )
+		self.assertFalse( app.text_input( key='files_stops_input' ).value )
+		self.assertIn( 'Temp: 0.5', self.footer( ) )
+		self.assertIn( 'Messages: Set', self.footer( ) )
+		app.button( key='files_clear_messages' ).click( )
+		self.render( )
+		self.assertEqual( app.session_state[ 'files_messages' ], [ ] )
+		self.assertEqual( app.session_state[ 'last_answer' ], 'Unrelated answer' )
+
+	def test_embedding_reset( self ) -> None:
+		"""Ensure configuration reset removes stale vectors and the input indicator."""
+		app = self.app
+		app.radio[ 0 ].set_value( 'Embedding' )
+		self.render( )
+		app.slider( key='embeddings_chunk_size' ).set_value( 500 )
+		app.text_area( key='embeddings_input_text' ).set_value( 'Example' )
+		app.session_state[ 'embeddings' ] = [ [ 1.0, 2.0 ] ]
+		self.render( )
+		self.assertIn( 'Input: Set', self.footer( ) )
+		self.assertIn( 'Chunk: 500', self.footer( ) )
+		app.button( key='embedding_reset' ).click( )
+		self.render( )
+		self.assertNotIn( 'Input: Set', self.footer( ) )
+		self.assertNotIn( 'Chunk: 500', self.footer( ) )
+		self.assertNotIn( 'embeddings_df', app.session_state )
+		self.assertNotIn( 'embeddings', app.session_state )
+
+	def test_document_reset( self ) -> None:
+		"""Reset document settings independently of the active upload."""
+		app = self.app
+		app.radio[ 0 ].set_value( 'Document Q&A' )
+		self.render( )
+		app.file_uploader[ 0 ].upload( 'report.txt', b'Local report' )
+		app.selectbox( key='docqna_model' ).set_value( 'gemini-3.6-flash' )
+		app.text_input( key='docqna_stops' ).set_value( 'END' )
+		app.toggle( key='docqna_stream' ).set_value( True )
+		self.render( )
+		self.assertIn( 'Document: Loaded', self.footer( ) )
+		app.button( key='docqna_response_reset' ).click( )
+		self.render( )
+		self.assertFalse( app.text_input( key='docqna_stops' ).value )
+		self.assertNotIn( 'Stream: On', self.footer( ) )
+		self.assertIn( 'gemini-3.6-flash', self.footer( ) )
+		app.button( key='docqna_model_reset' ).click( )
+		self.render( )
+		self.assertNotIn( 'Model:', self.footer( ) )
+		self.assertIn( 'Document: Loaded', self.footer( ) )
+
+	def test_utility_modes( self ) -> None:
+		"""Exercise prompt creation on the temporary database and open both data modes."""
+		app = self.app
+		app.radio[ 0 ].set_value( 'Prompt Engineering' )
+		self.render( )
+		app.text_input( key='pe_title' ).set_value( 'Test prompt' )
+		app.text_input( key='pe_name' ).set_value( 'Jeni test prompt' )
+		app.text_input( key='pe_category' ).set_value( 'Test' )
+		app.text_area( key='pe_text' ).set_value( 'Test instructions' )
+		app.button( key='pe_save' ).click( )
+		self.render( )
+		self.assertFalse( app.text_input( key='pe_title' ).value )
+		for mode in ( 'Data Export', 'Data Management' ):
+			app.sidebar.radio[ 0 ].set_value( mode )
+			self.render( )
+			self.assertIn( mode, self.footer( ) )
+			self.assertNotIn( 'Model:', self.footer( ) )
+
+	def test_request_after_reset( self ) -> None:
+		"""Validate actual Chat request payloads on either side of a response reset."""
+		app = self.app
+		client = gemini.genai.Client.return_value
+		client.interactions.create.return_value = gemini.interactions.Interaction(
+			status='completed', id='offline', steps=[ { 'type': 'model_output',
+				'content': [ { 'type': 'text', 'text': 'Answer' } ] } ] )
+		self.enterContext( patch.object( gemini.Chat, 'get_structured_history', self.get_history ) )
+		with patch.object( gemini.Chat, 'generate_text', self.generate_text ):
+			app.slider( key='text_max_tokens' ).set_value( 1000 )
+			app.text_input( key='text_stops_input' ).set_value( 'END' )
+			app.chat_input[ 0 ].set_value( 'First question' )
+			self.render( )
+			request = client.interactions.create.call_args.kwargs
+			gemini.interactions.CreateModelInteraction.model_validate( request )
+			self.assertEqual( request[ 'generation_config' ],
+				{ 'max_output_tokens': 1000, 'stop_sequences': [ 'END' ] } )
+			self.assertIn( request[ 'model' ], self.footer( ) )
+			app.button( key='reset_text_response' ).click( )
+			self.render( )
+			app.chat_input[ 0 ].set_value( 'Second question' )
+			self.render( )
+			request = client.interactions.create.call_args.kwargs
+			gemini.interactions.CreateModelInteraction.model_validate( request )
+			self.assertEqual( client.interactions.create.call_count, 2 )
+			self.assertEqual( len( request[ 'input' ] ), 3 )
+			self.assertNotIn( 'generation_config', request )
+			self.assertNotIn( 'Max Tokens:', self.footer( ) )
+
+	def test_media_resets( self ) -> None:
+		"""Clear pending image input and audio output while preserving unrelated settings."""
+		app = self.app
+		app.sidebar.radio[ 0 ].set_value( 'Images' )
+		self.render( )
+		app.selectbox( key='image_mode' ).set_value( 'Generation' )
+		self.render( )
+		app.chat_input( key='image_generation_prompt' ).set_value( 'Pending prompt' )
+		self.render( )
+		self.assertIn( 'Mode: Generation', self.footer( ) )
+		self.assertNotIn( 'Top-P:', self.footer( ) )
+		app.button( key='image_model_reset' ).click( )
+		self.render( )
+		self.assertNotIn( 'image_generation_pending', app.session_state )
+		self.assertNotIn( 'Mode: Generation', self.footer( ) )
+		app.sidebar.radio[ 0 ].set_value( 'Audio' )
+		self.render( )
+		app.selectbox( key='audio_task' ).set_value( 'Text-to-Speech' )
+		self.render( )
+		app.toggle( key='audio_loop' ).set_value( True )
+		app.text_area( key='audio_tts_prompt' ).set_value( 'Pending speech' )
+		self.render( )
+		app.button( key='audio_clear_messages' ).click( )
+		self.render( )
+		self.assertFalse( app.text_area( key='audio_tts_prompt' ).value )
+		self.assertIn( 'Loop: On', self.footer( ) )
+		app.button( key='audio_response_reset' ).click( )
+		self.render( )
+		self.assertNotIn( 'Loop: On', self.footer( ) )
+		self.assertIn( 'Format: audio/wav', self.footer( ) )
