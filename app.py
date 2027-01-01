@@ -1335,14 +1335,14 @@ def init_state( ) -> None:
 		'docqna_system_instructions', 'text_system_instructions'):
 		st.session_state.setdefault( k, "" )
 
-def reset_state( *keys: str ) -> None:
+def reset_state( keys: List[ str ] ) -> None:
 	"""Reset only the controls owned by the selected group.
 
 	Purpose:
 		Remove widget and derived values before Streamlit rebuilds the controls.
 
 	Args:
-		keys: Session keys for one settings group.
+		keys (List[str]): Session keys for one settings group.
 
 	Returns:
 		None. Unrelated controls and conversation state are preserved.
@@ -4373,6 +4373,64 @@ if 'system_instructions' not in st.session_state:
 st.set_page_config( page_title="Jeni", page_icon=cfg.FAVICON, layout="wide",
 	initial_sidebar_state='collapsed' )
 
+# ----- Glass Theme ------
+st.html("""
+<style>
+/*
+    Shared background:
+    Keep the same gradients on each page shell layer so the header and app
+    content show one continuous background. Adjust these colors and sizes
+    to reuse the effect with another dark palette.
+*/
+html,
+body,
+#root {
+    min-height: 100vh;
+    background:
+        radial-gradient(ellipse 34rem 28rem at 2rem 2rem,
+                        rgba(0, 120, 252, 0.22), transparent 72%),
+        radial-gradient(ellipse 28rem 24rem at 5rem 38rem,
+                        rgba(80, 48, 150, 0.16), transparent 70%),
+        #141414;
+    background-attachment: fixed;
+}
+
+/* Let the shared background remain visible through Streamlit's app canvas. */
+.stApp {
+    background: transparent;
+}
+
+/* Keep the header clear so it does not create a separate horizontal band. */
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+/* Clear the sidebar's outer layer; the inner layer below provides the glass. */
+[data-testid="stSidebar"] {
+    background: transparent;
+}
+
+/*
+    Frosted sidebar surface:
+    Adjust the gradient colors, opacity, blur, and border to tune the glass
+    appearance while keeping sidebar controls legible.
+*/
+[data-testid="stSidebar"] > div:first-child {
+    background: linear-gradient(
+        145deg,
+        rgba(38, 44, 58, 0.68),
+        rgba(17, 20, 28, 0.56)
+    );
+    backdrop-filter: blur(28px) saturate(175%);
+    -webkit-backdrop-filter: blur(28px) saturate(175%);
+    border-right: 1px solid rgba(210, 225, 255, 0.22);
+    box-shadow:
+        inset -1px 0 rgba(255, 255, 255, 0.08),
+        inset 1px 0 rgba(255, 255, 255, 0.04);
+}
+</style>
+""")
+
 st.caption( cfg.APP_SUBTITLE )
 inject_response_css( )
 init_state( )
@@ -4470,11 +4528,10 @@ if mode == 'Text':
 	text_stops = st.session_state.get( 'text_stops', [ ] )
 	text_messages = st.session_state.get( 'text_messages', [ ] )
 	text = Chat( )
-	
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	left, center, right = st.columns( [ 0.05, 0.9, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with center:
 		st.subheader( "💬 Text Generation", help=cfg.TEXT_GENERATION )
 		st.divider( )
@@ -4482,7 +4539,6 @@ if mode == 'Text':
 			st.session_state[ 'text_system_instructions' ] = ''
 			st.session_state[ 'instructions_last_loaded' ] = ''
 			st.session_state[ 'clear_instructions' ] = False
-		
 		# ------------------------------------------------------------------
 		# Expander - Mind Controls
 		# ------------------------------------------------------------------
@@ -4516,39 +4572,34 @@ if mode == 'Text':
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				model_c1, model_c2, model_c3, model_c4, model_c5 = st.columns(
 					[ 0.20, 0.20, 0.20, 0.20, 0.20 ], border=True, gap='xxsmall' )
-				
 				# ---------- Model ------------
 				with model_c1:
 					text_model = st.selectbox( label='Model', options=list( text.model_options ),
 						key='text_model', placeholder='Options', index=None,
 						help='REQUIRED. Text Generation model used by the AI' )
-				
 				# ---------- Thinking Level ------------
 				with model_c2:
 					text.model = text_model or text.model
 					text_reasoning = st.selectbox( label='Thinking Level',
 						options=list( text.reasoning_options ), key='text_reasoning',
 						help=cfg.REASONING, index=None, placeholder='Options' )
-				
 				# ---------- Response Modalities ------------
 				with model_c3:
 					text_modalities = st.multiselect( label='Response Modalities',
 						options=list( text.modality_options ), key='text_modalities',
 						help='Optional. Modality of the response', placeholder='Options' )
-				
 				# ---------- Media Resolution ------------
 				with model_c4:
 					text_media_resolution = st.selectbox( label='Resolution',
-						options=list( text.media_options ), disabled=True, key='text_media_resolution',
+						options=list( text.media_options ), disabled=True,
+						key='text_media_resolution',
 						help='Optional. Requested media resolution for supported outputs.',
 						index=None, placeholder='Options' )
-				
 				# ---------- Number/Candidates ------------
 				with model_c5:
 					text_number = st.slider( label='Candidates', min_value=0, max_value=50, step=1,
-						help='Interactions returns one candidate.',
-						disabled=True, key='text_number' )
-				
+						help='Interactions returns one candidate.', disabled=True,
+						key='text_number' )
 				st.button( label='Reset', key='text_model_reset', width='stretch',
 					on_click=reset_text_model_settings, icon='🔄' )
 			
@@ -4557,34 +4608,29 @@ if mode == 'Text':
 					width='stretch' ):
 				prm_c1, prm_c2, prm_c3, prm_c4, prm_c5 = st.columns(
 					[ 0.20, 0.20, 0.20, 0.20, 0.20 ], border=True, gap='xxsmall' )
-				
 				# ---------- Temperature ------------
 				with prm_c1:
-					text_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
-						max_value=2.0, step=0.01, help=cfg.TEMPERATURE, key='text_temperature' )
-				
+					text_temperature = st.slider( disabled=True, label='Temperature',
+						min_value=-2.0, max_value=2.0, step=0.01, help=cfg.TEMPERATURE,
+						key='text_temperature' )
 				# ---------- Top-P ------------
 				with prm_c2:
-					text_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
-						step=0.01, help=cfg.TOP_P, key='text_top_percent' )
-				
+					text_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0,
+						max_value=1.0, step=0.01, help=cfg.TOP_P, key='text_top_percent' )
 				# ---------- Top-K ------------
 				with prm_c3:
 					text_top_k = st.slider( label='Top K', min_value=0, max_value=20, step=1,
 						help=cfg.TOP_K, disabled=True, key='text_top_k' )
-				
 				# ---------- Frequency ------------
 				with prm_c4:
 					text_frequency_penalty = st.slider( label='Frequency Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, help=cfg.FREQUENCY_PENALTY,
-						disabled=True, key='text_frequency_penalty' )
-				
+						max_value=2.0, step=0.01, help=cfg.FREQUENCY_PENALTY, disabled=True,
+						key='text_frequency_penalty' )
 				# ---------- Presence ------------
 				with prm_c5:
 					text_presence_penalty = st.slider( label='Presence Penalty', min_value=-2.0,
-						max_value=2.0, step=0.01, help=cfg.PRESENCE_PENALTY,
-						disabled=True, key='text_presence_penalty' )
-				
+						max_value=2.0, step=0.01, help=cfg.PRESENCE_PENALTY, disabled=True,
+						key='text_presence_penalty' )
 				st.button( label='Reset', key='text_inference_reset', width='stretch',
 					on_click=reset_text_inference_settings, icon='🔄' )
 			
@@ -4593,33 +4639,28 @@ if mode == 'Text':
 					width='stretch' ):
 				ground_c1, ground_c2, ground_c3 = st.columns( [ 0.25, 0.25, 0.50 ], border=True,
 					gap='xxsmall' )
-				
 				# ---------- Google Grounding ------------
 				with ground_c1:
 					text_google_grounding = st.toggle( label='Google Grounding',
 						key='text_google_grounding',
 						help='When enabled, Gemini grounds this Text response using Google '
 						     'Search.' )
-					
 					if text_google_grounding:
 						st.caption( 'Google Search grounding is enabled.' )
 					else:
 						st.caption( 'Google Search grounding is disabled.' )
-				
 				# ---------- Max URLs ------------
 				with ground_c2:
 					text_max_urls = st.slider( label='Max URLs', min_value=0, max_value=25, step=1,
 						key='text_max_urls',
 						help='Optional. Maximum number of URLs from the URL list to include.',
 						width='stretch' )
-				
 				# ---------- URLs ------------
 				with ground_c3:
 					text_urls_input = st.text_input( label='URLs', key='text_urls_input',
 						help='Optional. Enter URLs separated by semicolons for added prompt '
 						     'context.', width='stretch',
 						placeholder='https://example.com/page-1;https://example.com/page-2' )
-				
 				st.button( label='Reset', key='reset_text_grounding', width='stretch',
 					on_click=reset_text_grounding_settings, icon='🔄' )
 			
@@ -4628,48 +4669,41 @@ if mode == 'Text':
 					width='stretch' ):
 				resp_c1, resp_c2, resp_c3, resp_c4, resp_c5, resp_c6 = st.columns(
 					[ 0.16, 0.16, 0.17, 0.17, 0.17, 0.17 ], border=True, gap='xxsmall' )
-				
 				# ---------- Max Tokens ------------
 				with resp_c1:
 					text_max_tokens = st.slider( label='Max Tokens', min_value=0, max_value=100000,
 						step=500, help=cfg.MAX_OUTPUT_TOKENS, key='text_max_tokens' )
-				
 				# ---------- Response Format ------------
 				with resp_c2:
 					text_response_format = st.selectbox( label='Response Format',
 						options=list( text.format_options ), key='text_response_format',
 						help='Optional. Desired Gemini response MIME type.', index=None,
 						placeholder='Options' )
-				
 				# ---------- Response Schema ------------
 				with resp_c3:
 					text_response_schema = st.text_input( label='Response Schema',
-						key='text_response_schema', disabled=text_response_format != 'application/json',
+						key='text_response_schema',
+						disabled=text_response_format != 'application/json',
 						help='Optional. JSON schema used when Response Format is '
 						     'application/json.', width='stretch',
 						placeholder='{"type":"object","properties":{"answer":{"type":"string"}},'
 						            '"required":["answer"]}' )
-				
 				# ---------- Stops ------------
 				with resp_c4:
 					text_stops_input = st.text_input( label='Stop Sequences',
 						key='text_stops_input', help=cfg.STOP_SEQUENCE, width='stretch',
 						placeholder='Enter Stop Strings separated by commas' )
-				
 				# ---------- Safety ------------
 				with resp_c5:
 					safety_options = [ 'OFF', 'BLOCK_NONE', 'BLOCK_ONLY_HIGH',
 						'BLOCK_MEDIUM_AND_ABOVE', 'BLOCK_LOW_AND_ABOVE' ]
-					
 					text_safety_profile = st.selectbox( label='Safety', options=safety_options,
 						key='text_safety_profile',
 						help='Optional. Gemini safety profile for the request.', index=None,
 						placeholder='Options' )
-				
 				# ---------- Stream ------------
 				with resp_c6:
 					text_stream = st.toggle( label='Stream', key='text_stream', help=cfg.STREAM )
-				
 				st.button( label='Reset', key='reset_text_response', icon='🔄', width='stretch',
 					on_click=reset_text_response_settings )
 		
@@ -4694,61 +4728,47 @@ if mode == 'Text':
 		if prompt is not None and str( prompt ).strip( ):
 			prompt = str( prompt ).strip( )
 			st.session_state.text_messages.append( { 'role': 'user', 'content': prompt, } )
-			
 			with st.chat_message( 'assistant', avatar=cfg.JENI ):
 				with st.spinner( 'Thinking…' ):
 					response = None
 					stream_buffer: List[ str ] = [ ]
 					stream_placeholder = st.empty( )
-					
 					try:
 						structured_context = st.session_state.get( 'text_gemini_history', [ ] )
 						if structured_context is None or len( structured_context ) == 0:
 							structured_context = st.session_state.get( 'text_messages', [ ] )[
 								:-1 ]
-						
 						selected_text_model = st.session_state.get( 'text_model' )
 						if not selected_text_model:
 							selected_text_model = text.model
-						
 						grounding_enabled = bool(
 							st.session_state.get( 'text_google_grounding', False ) )
-						
 						derived_text_tools = [ 'google_search' ] if grounding_enabled else [ ]
-						
 						raw_text_urls = str( st.session_state.get( 'text_urls_input', '' ) or '' )
-						
 						derived_text_urls = [ url.strip( ) for url in raw_text_urls.split( ';' ) if
 							url.strip( ) ]
-						
 						raw_text_stops = str( st.session_state.get( 'text_stops_input', '' ) or
 						                      '' )
-						
 						derived_text_stops = [ stop.strip( ) for stop in raw_text_stops.split(
 							',' )
 							if stop.strip( ) ]
-						
 						derived_text_modalities = [ str( modality ).strip( ) for modality in
 							st.session_state.get( 'text_modalities', [ ] ) if
 							str( modality ).strip( ) ]
-						
 						response = text.generate_text( prompt=prompt, model=selected_text_model,
-							number=1,
-							top_k=0,
-							frequency=0,
-							presence=0,
+							number=1, top_k=0, frequency=0, presence=0,
 							max_tokens=st.session_state.get( 'text_max_tokens' ),
 							stops=derived_text_stops,
 							instruct=st.session_state.get( 'text_system_instructions' ),
 							response_format=st.session_state.get( 'text_response_format' ),
 							tools=derived_text_tools, tool_choice=None,
 							reasoning=st.session_state.get( 'text_reasoning' ),
-							modalities=derived_text_modalities,
-							media_resolution='',
+							modalities=derived_text_modalities, media_resolution='',
 							context=structured_context,
 							content=st.session_state.get( 'text_content' ), urls=derived_text_urls,
 							max_urls=st.session_state.get( 'text_max_urls' ),
-							response_schema=text_response_schema if text_response_format == 'application/json' else '',
+							response_schema=text_response_schema if text_response_format ==
+							                                        'application/json' else '',
 							safety_profile=st.session_state.get( 'text_safety_profile' ),
 							file_search_store_names=[ ],
 							stream=st.session_state.get( 'text_stream', False ),
@@ -4759,27 +4779,21 @@ if mode == 'Text':
 						err = Error( exc )
 						st.error( f'Generation Failed: {err.info}' )
 						response = None
-					
 					if response is not None and str( response ).strip( ):
 						response_text = str( response ).strip( )
-						
 						if st.session_state.get( 'text_stream', False ):
 							stream_placeholder.markdown( response_text )
 						else:
 							st.markdown( response_text )
-						
 						grounding_sources = text.get_grounding_sources( )
-						
 						st.session_state.last_sources = grounding_sources
 						if grounding_sources:
 							display_grounding_sources( grounding_sources )
-
 						st.session_state.text_messages.append(
-							{ 'role': 'assistant', 'content': response_text, 'sources': grounding_sources } )
-						
+							{ 'role': 'assistant', 'content': response_text,
+								'sources': grounding_sources } )
 						st.session_state[ 'text_gemini_history' ] = (
 							text.get_structured_history( ))
-						
 						update_counters( text.response )
 						st.session_state.last_answer = response_text
 					
@@ -4955,8 +4969,8 @@ elif mode == 'Images':
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	left, center, right = st.columns( [ 0.05, 0.9, 0.05 ] )
-	with center:
+	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
+	with (center):
 		st.subheader( '📷 Images API', help=cfg.IMAGES_API )
 		st.divider( )
 		
@@ -4964,19 +4978,17 @@ elif mode == 'Images':
 		# Expander - Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# ------- LLM Settings ------------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				llm_c1, llm_c2, llm_c3, llm_c4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ],
 					border=True, gap='xxsmall' )
-				
 				with llm_c1:
 					modes = [ 'Generation', 'Analysis', 'Editing' ]
 					st.selectbox( label='Image Mode', options=modes, key='image_mode',
 						help='Available Gemini image workflows.', index=None,
 						placeholder='Options' )
-					
 					image_mode = st.session_state.get( 'image_mode', '' )
-				
 				with llm_c2:
 					if image_mode == 'Generation':
 						models = list( cfg.GEMINI_GENERATION )
@@ -4991,19 +5003,14 @@ elif mode == 'Images':
 					st.selectbox( label='Select Model', options=models,
 						help='REQUIRED. Gemini model used by the selected image workflow.',
 						key='image_model', placeholder='Options', index=None )
-					
 					image_model = st.session_state.get( 'image_model', '' )
-				
 				with llm_c3:
 					st.slider( disabled=True, label='Top-P', key='image_top_percent',
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TOP_P )
-					
 					image_top_percent = st.session_state.get( 'image_top_percent', 0.0 )
-				
 				with llm_c4:
 					st.slider( disabled=True, label='Temperature', key='image_temperature',
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TEMPERATURE )
-					
 					image_temperature = st.session_state.get( 'image_temperature', 0.0 )
 				
 				st.button( label='Reset', key='image_model_reset', width='stretch', icon='🔄',
@@ -5014,14 +5021,11 @@ elif mode == 'Images':
 					width='stretch' ):
 				resp_c1, resp_c2, resp_c3, resp_c4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ],
 					border=True, gap='xxsmall' )
-				
 				with resp_c1:
 					st.slider( label='Max Output Tokens', min_value=0, max_value=100000,
 						step=1000,
 						help=cfg.MAX_OUTPUT_TOKENS, key='image_max_tokens' )
-					
 					image_max_tokens = st.session_state.get( 'image_max_tokens', 0 )
-				
 				with resp_c2:
 					st.slider( label='Candidates', min_value=1, max_value=8,
 						step=1,
@@ -5029,11 +5033,9 @@ elif mode == 'Images':
 						disabled=True, key='image_number' )
 					
 					image_number = st.session_state.get( 'image_number', 1 )
-				
 				with resp_c3:
 					if image_mode == 'Analysis':
 						modality_options = [ 'TEXT' ]
-						
 						if st.session_state.get( 'image_modality', '' ) != 'TEXT':
 							st.session_state[ 'image_modality' ] = 'TEXT'
 					else:
@@ -5044,12 +5046,9 @@ elif mode == 'Images':
 						key='image_modality',
 						help='Gemini response modalities used by the Image wrapper.', index=None,
 						placeholder='Select Modality' )
-					
 					image_modality = st.session_state.get( 'image_modality', '' )
-				
 				with resp_c4:
 					mime_enabled = image_mode in [ 'Generation', 'Editing' ]
-					
 					if mime_enabled:
 						st.selectbox( label='Output MIME Type', options=image.mime_options,
 							key='image_mime_type',
@@ -5058,9 +5057,7 @@ elif mode == 'Images':
 					else:
 						st.text_input( label='Output MIME Type', value='Not used for Analysis',
 							disabled=True )
-						
 						st.session_state[ 'image_mime_type' ] = ''
-					
 					image_mime_type = st.session_state.get( 'image_mime_type', '' )
 				
 				st.button( label='Reset', key='image_response_reset', width='stretch', icon='🔄',
@@ -5071,25 +5068,23 @@ elif mode == 'Images':
 					width='stretch' ):
 				img_c1, img_c2, img_c3, img_c4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ],
 					border=True, gap='xxsmall' )
-				
 				selected_image_model = str( image_model or image.model ).strip( )
 				image.model = selected_image_model
 				supports_image_size = image.supports_image_size( selected_image_model )
 				supports_grounding = image.supports_search_grounding( selected_image_model )
 				supports_image_search = image.supports_image_search( selected_image_model )
 				visual_enabled = image_mode in [ 'Generation', 'Editing' ]
-				
 				if (not supports_grounding and st.session_state.get( 'image_grounded', False )):
 					st.session_state[ 'image_grounded' ] = False
-				
 				if (not supports_image_search or not st.session_state.get( 'image_grounded',
-					False )) and st.session_state.get( 'image_image_search', False ):
+						False )) and st.session_state.get( 'image_image_search', False ):
 					st.session_state[ 'image_image_search' ] = False
 				
 				with img_c1:
 					if visual_enabled:
 						if st.session_state.get( 'image_aspect_ratio' ) not in image.aspect_options:
 							st.session_state.pop( 'image_aspect_ratio', None )
+						
 						st.selectbox( label='Aspect Ratio', options=list( image.aspect_options ),
 							help='Optional. Output aspect ratio for Gemini image '
 							     'generation', key='image_aspect_ratio', placeholder='Options',
@@ -5097,9 +5092,7 @@ elif mode == 'Images':
 					else:
 						st.text_input( label='Aspect Ratio', value='Not used for Analysis',
 							disabled=True )
-						
 						st.session_state[ 'image_aspect_ratio' ] = ''
-					
 					image_aspect_ratio = st.session_state.get( 'image_aspect_ratio', '' )
 				
 				with img_c2:
@@ -5110,35 +5103,25 @@ elif mode == 'Images':
 							placeholder='Options', index=None )
 					else:
 						message = 'Not supported by selected model'
-						
 						if not visual_enabled:
 							message = 'Not used for Analysis'
-						
 						st.text_input( label='Image Size', value=message, disabled=True )
-						
 						st.session_state[ 'image_size' ] = ''
-					
 					image_size = st.session_state.get( 'image_size', '' )
-				
 				with img_c3:
 					st.checkbox( label='Ground with Google Search', key='image_grounded',
 						help='Enables Gemini Search grounding when supported by '
 						     'the selected model.', disabled=not supports_grounding )
-					
 					if not supports_grounding:
 						st.caption( 'Not supported by selected model.' )
-					
 					image_grounded = st.session_state.get( 'image_grounded', False )
-				
 				with img_c4:
 					st.checkbox( label='Include Google Image Search', key='image_image_search',
 						help='Available only when Google Image Search is supported '
 						     'and grounding is enabled.', disabled=(
 								not supports_image_search or not st.session_state.get(
 							'image_grounded', False )) )
-					
 					image_image_search = st.session_state.get( 'image_image_search', False )
-				
 				sync_image_tools( )
 				
 				st.button( label='Reset', key='image_visual_reset', width='stretch', icon='🔄',
@@ -5169,9 +5152,7 @@ elif mode == 'Images':
 			if generation_prompt:
 				st.session_state[ 'image_generation_pending' ] = generation_prompt
 			generation_prompt = st.session_state.get( 'image_generation_pending', '' )
-			
 			gen_c1, gen_c2, gen_c3 = st.columns( [ 0.2, 0.2, 0.8 ] )
-			
 			with gen_c1:
 				if st.button( 'Generate Image', disabled=image_mode != 'Generation', icon='🎨' ):
 					with st.spinner( 'Generating…' ):
@@ -5184,28 +5165,21 @@ elif mode == 'Images':
 							
 							else:
 								generation_prompt = str( generation_prompt ).strip( )
-								
 								append_image_message( 'user', generation_prompt )
-								
 								result = image.generate( prompt=generation_prompt,
-									model=image_model, aspect=image_aspect_ratio,
-									number=1,
-									max_tokens=image_max_tokens,
-									resolution=image_size,
+									model=image_model, aspect=image_aspect_ratio, number=1,
+									max_tokens=image_max_tokens, resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), output_mime_type=image_mime_type,
 									response_modalities=image_modality, grounded=image_grounded,
 									image_search=image_image_search )
-								
 								if result is not None:
 									st.session_state.pop( 'image_generation_pending', None )
 									st.image( result, use_container_width=True )
-									
 									append_image_message( 'assistant',
 										'Generated image returned successfully.' )
 								else:
 									st.warning( 'No image was returned by the model.' )
-								
 								update_counters( image.response )
 						
 						except Exception as e:
@@ -5215,7 +5189,6 @@ elif mode == 'Images':
 							exception.method = ('Image Generation workflow')
 							Logger( ).write( exception )
 							st.error( f'Image generation failed: {exception.info}' )
-			
 			with gen_c2:
 				if st.button( label='Clear Messages', key='clear_image_generation', icon='🧹' ):
 					clear_image_messages( )
@@ -5226,27 +5199,20 @@ elif mode == 'Images':
 			uploaded_analysis_image = st.file_uploader( 'Upload an image for analysis',
 				type=[ 'png', 'jpg', 'jpeg', 'webp' ], accept_multiple_files=False,
 				key='images_analyze_uploader' )
-			
 			analysis_path = None
-			
 			if uploaded_analysis_image:
 				st.image( uploaded_analysis_image, caption='Uploaded image preview', width=250 )
-			
 			if st.session_state.get( 'image_input' ) is not None:
 				for msg in st.session_state.get( 'image_input', [ ] ):
 					with st.chat_message( msg.get( 'role', 'assistant' ), avatar=None ):
 						st.markdown( msg.get( 'content', '' ) )
-			
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
-			
 			analysis_prompt = st.chat_input( 'Enter image analysis prompt …',
 				key='image_analysis_prompt', disabled=image_mode != 'Analysis' )
 			if analysis_prompt:
 				st.session_state[ 'image_analysis_pending' ] = analysis_prompt
 			analysis_prompt = st.session_state.get( 'image_analysis_pending', '' )
-			
 			ana_c1, ana_c2 = st.columns( [ 0.2, 0.8 ] )
-			
 			with ana_c1:
 				if st.button( 'Analyze Image', disabled=image_mode != 'Analysis', icon='🔬' ):
 					with st.spinner( 'Analyzing image…' ):
@@ -5263,9 +5229,7 @@ elif mode == 'Images':
 							
 							else:
 								analysis_prompt = str( analysis_prompt ).strip( )
-								
 								append_image_message( 'user', analysis_prompt )
-								
 								analysis_path = save_temp( uploaded_analysis_image )
 								if not analysis_path:
 									raise ValueError( 'Unable to prepare image.' )
@@ -5275,16 +5239,13 @@ elif mode == 'Images':
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), response_modalities='TEXT', grounded=image_grounded,
 									image_search=image_image_search )
-								
 								if analysis_result is None:
 									st.warning( 'No analysis output returned by the model.' )
 								else:
 									st.session_state.pop( 'image_analysis_pending', None )
 									st.markdown( '**Analysis result:**' )
 									st.write( analysis_result )
-									
 									append_image_message( 'assistant', str( analysis_result ) )
-								
 								update_counters( image.response )
 						
 						except Exception as e:
@@ -5307,27 +5268,21 @@ elif mode == 'Images':
 			uploaded_edit_image = st.file_uploader( 'Upload Image for Edit',
 				type=[ 'png', 'jpg', 'jpeg', 'webp' ], accept_multiple_files=False,
 				key='images_edit_uploader' )
-			
 			edit_path = None
-			
 			if uploaded_edit_image:
 				st.image( uploaded_edit_image, caption='Uploaded image preview', width=250 )
-			
 			if st.session_state.get( 'image_input' ) is not None:
 				for msg in st.session_state.get( 'image_input', [ ] ):
 					with st.chat_message( msg.get( 'role', 'assistant' ), avatar=None ):
 						st.markdown( msg.get( 'content', '' ) )
-			
 			st.markdown( cfg.BLUE_DIVIDER, unsafe_allow_html=True )
-			
 			edit_prompt = st.chat_input( 'Enter image editing prompt …',
-				key='image_editing_prompt', disabled=image_mode != 'Editing' )
+				key='image_editing_prompt',
+				disabled=image_mode != 'Editing' )
 			if edit_prompt:
 				st.session_state[ 'image_editing_pending' ] = edit_prompt
 			edit_prompt = st.session_state.get( 'image_editing_pending', '' )
-			
 			edit_c1, edit_c2 = st.columns( [ 0.2, 0.8 ] )
-			
 			with edit_c1:
 				if st.button( 'Edit Image', disabled=image_mode != 'Editing', icon='✏️' ):
 					with st.spinner( 'Editing image…' ):
@@ -5344,31 +5299,24 @@ elif mode == 'Images':
 							
 							else:
 								edit_prompt = str( edit_prompt ).strip( )
-								
 								append_image_message( 'user', edit_prompt )
-								
 								edit_path = save_temp( uploaded_edit_image )
 								if not edit_path:
 									raise ValueError( 'Unable to prepare image.' )
 								edit_result = image.edit( prompt=edit_prompt, path=edit_path,
-									model=image_model, aspect=image_aspect_ratio,
-									number=1,
-									max_tokens=image_max_tokens,
-									resolution=image_size,
+									model=image_model, aspect=image_aspect_ratio, number=1,
+									max_tokens=image_max_tokens, resolution=image_size,
 									instruct=st.session_state.get( 'image_system_instructions',
 										'' ), output_mime_type=image_mime_type,
 									response_modalities=image_modality, grounded=image_grounded,
 									image_search=image_image_search )
-								
 								if edit_result is not None:
 									st.session_state.pop( 'image_editing_pending', None )
 									st.image( edit_result, use_container_width=True )
-									
 									append_image_message( 'assistant',
 										'Edited image returned successfully.' )
 								else:
 									st.warning( 'No edited image was returned by the model.' )
-								
 								update_counters( image.response )
 						
 						except Exception as e:
@@ -5504,9 +5452,9 @@ elif mode == 'Audio':
 			st.session_state[ 'audio_output' ] = ''
 			st.session_state[ 'audio_output_bytes' ] = None
 			st.session_state[ 'audio_file' ] = ''
-			reset_state( 'audio_output_display', 'audio_uploaded_result_Transcribe',
+			reset_state( [ 'audio_output_display', 'audio_uploaded_result_Transcribe',
 				'audio_uploaded_result_Translate', 'audio_recorded_result_Transcribe',
-				'audio_recorded_result_Translate' )
+				'audio_recorded_result_Translate' ] )
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'app'
@@ -5687,7 +5635,7 @@ elif mode == 'Audio':
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	left, center, right = st.columns( [ 0.05, 0.9, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with center:
 		st.subheader( '🎧 Audio API', help=cfg.AUDIO_API )
 		st.divider( )
@@ -5696,11 +5644,11 @@ elif mode == 'Audio':
 		# Expander - Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# -------- LLM Settings ---------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				aud_c1, aud_c2, aud_c3, aud_c4, aud_c5 = st.columns( [ 0.2, 0.2, 0.2, 0.2, 0.2 ],
 					gap='xxsmall', border=True )
-				
 				with aud_c1:
 					if not available_tasks:
 						st.info( 'Audio is not supported by the selected provider.' )
@@ -5710,10 +5658,10 @@ elif mode == 'Audio':
 							key='audio_task', placeholder='Options', index=None )
 				if audio_task != st.session_state.get( 'audio_previous_task' ):
 					st.session_state[ 'audio_previous_task' ] = audio_task
-					for key in ( 'audio_model', 'audio_format', 'audio_language', 'audio_voice',
+					for key in ('audio_model', 'audio_format', 'audio_language', 'audio_voice',
 						'audio_chat_instruction', 'audio_uploaded_file', 'audio_recording',
-						'audio_input', 'audio_tts_prompt',
-						'audio_start_time', 'audio_end_time', 'audio_output_display' ):
+						'audio_input', 'audio_tts_prompt', 'audio_start_time', 'audio_end_time',
+						'audio_output_display'):
 						st.session_state.pop( key, None )
 					clear_audio_output( )
 				with aud_c2:
@@ -5725,15 +5673,12 @@ elif mode == 'Audio':
 						model_options = list( tts.model_options )
 					else:
 						model_options = list( tts.model_options )
-					
 					if model_options:
 						audio_model = st.selectbox( label='Model', options=model_options,
 							key='audio_model', placeholder='Options', index=None )
-				
 				with aud_c3:
 					if audio_task in ('Transcribe', 'Translate'):
 						audio_object = (transcriber if audio_task == 'Transcribe' else translator)
-						
 						if hasattr( audio_object, 'language_options' ):
 							audio_language = st.selectbox( label='Language',
 								options=list( audio_object.language_options ),
@@ -5748,12 +5693,12 @@ elif mode == 'Audio':
 					else:
 						st.text_input( label='Language / Voice', value='Select an Audio Mode',
 							disabled=True )
-				
 				with aud_c4:
 					audio_rate = st.selectbox( label='Sample Rate', options=cfg.SAMPLE_RATES,
-						key='audio_rate', help='Microphone capture rate. Synthesized WAV audio uses 24 kHz.',
-						disabled=audio_task not in ( 'Transcribe', 'Translate' ), placeholder='Options', index=None )
-				
+						key='audio_rate',
+						help='Microphone capture rate. Synthesized WAV audio uses 24 kHz.',
+						disabled=audio_task not in ('Transcribe', 'Translate'),
+						placeholder='Options', index=None )
 				with aud_c5:
 					if audio_task == 'Text-to-Speech':
 						if st.session_state.get( 'audio_format' ) not in tts.format_options:
@@ -5761,9 +5706,9 @@ elif mode == 'Audio':
 						audio_format = st.selectbox( label='Format', options=tts.format_options,
 							key='audio_format' )
 					else:
-						st.text_input( label='Format', value='Detected from source' if audio_task
-							else 'Select an Audio Mode', disabled=True )
-				
+						st.text_input( label='Format',
+							value='Detected from source' if audio_task else 'Select an Audio Mode',
+							disabled=True )
 				st.button( label='Reset', key='audio_model_reset', width='stretch',
 					on_click=reset_audio_model_settings )
 			
@@ -5772,25 +5717,20 @@ elif mode == 'Audio':
 					width='stretch' ):
 				prm_c1, prm_c2, prm_c3, prm_c4 = st.columns( [ 0.25, 0.25, 0.25, 0.25 ],
 					border=True, gap='medium' )
-				
 				with prm_c1:
 					audio_top_percent = st.slider( label='Top-P', key='audio_top_percent',
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TOP_P )
-				
 				with prm_c2:
-					audio_freq = st.slider( label='Frequency Penalty',
-						disabled=True, key='audio_frequency_penalty', min_value=-2.0, max_value=2.0, step=0.01,
+					audio_freq = st.slider( label='Frequency Penalty', disabled=True,
+						key='audio_frequency_penalty', min_value=-2.0, max_value=2.0, step=0.01,
 						help=cfg.FREQUENCY_PENALTY )
-				
 				with prm_c3:
-					audio_presence = st.slider( label='Presence Penalty',
-						disabled=True, key='audio_presence_penalty', min_value=-2.0, max_value=2.0, step=0.01,
+					audio_presence = st.slider( label='Presence Penalty', disabled=True,
+						key='audio_presence_penalty', min_value=-2.0, max_value=2.0, step=0.01,
 						help=cfg.PRESENCE_PENALTY )
-				
 				with prm_c4:
 					audio_temperature = st.slider( label='Temperature', key='audio_temperature',
 						min_value=0.0, max_value=1.0, step=0.01, help=cfg.TEMPERATURE )
-				
 				st.button( label='Reset', key='audio_inference_reset', width='stretch',
 					on_click=reset_audio_inference_settings )
 			
@@ -5799,31 +5739,29 @@ elif mode == 'Audio':
 					width='stretch' ):
 				resp_c1, resp_c2, resp_c3, resp_c4, resp_c5 = st.columns(
 					[ 0.20, 0.20, 0.20, 0.20, 0.20 ], gap='xxsmall', border=True )
-				
 				with resp_c1:
 					audio_loop = st.toggle( label='Loop Audio', key='audio_loop' )
-				
 				with resp_c2:
 					audio_autoplay = st.toggle( label='Auto Play', key='audio_autoplay' )
-				
 				with resp_c3:
 					audio_start = st.slider( label='Start Time:', min_value=0.00, max_value=300.00,
 						help='Playback start and transcription or translation start, in seconds.',
 						step=0.01, key='audio_start_time' )
-				
 				with resp_c4:
 					audio_end = st.slider( label='End Time:', min_value=0.00, max_value=300.00,
-						help='Playback and processing end in seconds. Zero uses the full remainder.',
+						help='Playback and processing end in seconds. Zero uses the full '
+						     'remainder.',
 						step=0.01, key='audio_end_time' )
 				if audio_end and audio_end <= audio_start:
-					st.warning( 'Choose an end time after the start time, or zero for the full remainder.' )
+					st.warning(
+						'Choose an end time after the start time, or zero for the full '
+						'remainder.' )
 				if audio_end <= audio_start:
 					audio_end = None
 				with resp_c5:
 					audio_max_tokens = st.slider( label='Max Output Tokens', min_value=0,
 						max_value=100000, step=1000, help=cfg.MAX_OUTPUT_TOKENS,
 						key='audio_max_tokens' )
-				
 				st.button( label='Reset', key='audio_response_reset', width='stretch',
 					on_click=reset_audio_response_settings )
 		
@@ -5834,6 +5772,7 @@ elif mode == 'Audio':
 			instruction_key='audio_system_instructions',
 			allowed_categories=AUDIO_PROMPT_CATEGORIES,
 			label='System Instructions', height=135 )
+		
 		# ------------------------------------------------------------------
 		# Audio Workspace
 		# ------------------------------------------------------------------
@@ -5843,43 +5782,35 @@ elif mode == 'Audio':
 			if audio_task in ('Transcribe', 'Translate'):
 				uploaded = st.file_uploader( label='Input File',
 					type=[ 'wav', 'mp3', 'm4a', 'flac' ], key='audio_uploaded_file' )
-				
 				if uploaded is not None:
 					st.audio( uploaded.getvalue( ), start_time=audio_start, end_time=audio_end,
 						loop=audio_loop, autoplay=False )
-					
 					if st.button( label=f'Run {audio_task}', key='audio_uploaded_run',
 							width='stretch' ):
 						with st.spinner( f'{audio_task}ing…' ):
 							tmp_path = None
 							try:
 								tmp_path = save_temp( uploaded )
-								
 								if not tmp_path:
 									raise ValueError(
 										'The uploaded audio file could not be prepared.' )
-								
 								result = run_audio_task( tmp_path )
 								if result is None or not str( result ).strip( ):
 									raise ValueError(
 										f'The {audio_task.lower( )} model returned no output.' )
-								
 								result_text = str( result ).strip( )
 								st.session_state[ 'audio_output' ] = result_text
 								st.session_state[ 'audio_output_bytes' ] = None
 								append_audio_message( role='user',
 									content=(f'{audio_task} uploaded audio file: '
 									         f'{uploaded.name}') )
-								
 								append_audio_message( role='assistant', content=result_text )
 								st.text_area( label=audio_task, value=result_text, height=300,
 									disabled=True, key=f'audio_uploaded_result_{audio_task}' )
-								
 								try:
 									provider_response = (getattr( transcriber, 'response',
 										None ) if audio_task == 'Transcribe' else getattr(
 										translator, 'response', None ))
-									
 									update_counters( provider_response )
 								except Exception:
 									pass
@@ -5893,30 +5824,23 @@ elif mode == 'Audio':
 				tts_text = st.text_area( label='Enter Text to Synthesize',
 					value=str( st.session_state.get( 'audio_input', '' ) or '' ),
 					key='audio_tts_prompt', height=300 )
-				
 				if st.button( label='Generate Audio', key='audio_generate_speech',
 						width='stretch' ):
 					with st.spinner( 'Synthesizing speech…' ):
 						try:
 							audio_bytes = run_text_to_speech( tts_text )
-							
 							if audio_bytes is None:
 								raise ValueError(
 									'The text-to-speech model returned no audio output.' )
-							
 							st.session_state[ 'audio_output_bytes' ] = audio_bytes
 							st.session_state[ 'audio_output' ] = ''
 							st.session_state[ 'audio_input' ] = str( tts_text or '' ).strip( )
-							
 							append_audio_message( role='user', content=str( tts_text ).strip( ) )
-							
 							append_audio_message( role='assistant',
 								content=('The requested speech audio was generated '
 								         'successfully.') )
-							
 							st.audio( audio_bytes, format='audio/wav', loop=audio_loop,
 								autoplay=audio_autoplay )
-							
 							provider_response = getattr( tts, 'response', None )
 							if provider_response is not None:
 								update_counters( provider_response )
@@ -6158,7 +6082,7 @@ elif mode == 'Embedding':
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	emb_left, emb_center, emb_right = st.columns( [ 0.05, 0.9, 0.05 ] )
+	emb_left, emb_center, emb_right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with emb_center:
 		st.subheader( '🔢 Embeddings', help=cfg.EMBEDDINGS_API )
 		st.divider( )
@@ -6223,9 +6147,7 @@ elif mode == 'Embedding':
 		# Main UI — Embedding execution
 		# ------------------------------------------------------------------
 		embeddings_input = st.text_area( 'Text to embed', key='embeddings_input_text' )
-		
 		btn_left, btn_right = st.columns( [ 0.50, 0.50 ] )
-		
 		with btn_left:
 			embed_clicked = st.button( 'Embed', width='stretch', key='embedding_set', icon='⚡' )
 			
@@ -6390,7 +6312,7 @@ elif mode == 'Document Q&A':
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	left, center, right = st.columns( [ 0.05, 0.9, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with center:
 		st.subheader( '📓 Document Q & A', help=cfg.DOCUMENT_Q_AND_A )
 		st.divider( )
@@ -6399,6 +6321,7 @@ elif mode == 'Document Q&A':
 		# Expander - Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# -------- LLM Settings ----------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				llm_c1, llm_c2, llm_c3, llm_c4, llm_c5 = st.columns(
@@ -6456,8 +6379,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Reset Settings ------------
 				st.button( label='Reset', key='docqna_model_reset', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'docqna_model', 'docqna_include', 'docqna_domains',
-						'docqna_domains_input', 'docqna_reasoning', 'docqna_media_resolution' ) )
+					on_click=reset_state, args=( [ 'docqna_model', 'docqna_include', 'docqna_domains',
+						'docqna_domains_input', 'docqna_reasoning', 'docqna_media_resolution' ], ) )
 			
 			# -------- Inference Settings ----------
 			with st.expander( label='Inference Settings', icon='🎚️', expanded=False,
@@ -6508,8 +6431,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Reset Settings ------------
 				st.button( label='Reset', key='docqna_inference_reset', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'docqna_top_percent', 'docqna_frequency_penalty', 'docqna_presence_penalty',
-						'docqna_temperature', 'docqna_top_k' ) )
+					on_click=reset_state, args=( [ 'docqna_top_percent', 'docqna_frequency_penalty', 'docqna_presence_penalty',
+						'docqna_temperature', 'docqna_top_k' ], ) )
 			
 			# -------- Tool Settings ----------
 			with st.expander( label='Tool Settings', icon='🛠️', expanded=False, width='stretch' ):
@@ -6565,8 +6488,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Reset Settings ------------
 				st.button( label='Reset', key='docqna_tools_reset', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'docqna_parallel_tools', 'docqna_tool_choice', 'docqna_number',
-						'docqna_tools', 'docqna_max_calls', 'docqna_modalities' ) )
+					on_click=reset_state, args=( [ 'docqna_parallel_tools', 'docqna_tool_choice', 'docqna_number',
+						'docqna_tools', 'docqna_max_calls', 'docqna_modalities' ], ) )
 			
 			# -------- Respose Settings ----------
 			with st.expander( label='Response Settings', icon='↔️', expanded=False,
@@ -6599,8 +6522,7 @@ elif mode == 'Document Q&A':
 				with resp_c4:
 					set_docqna_stops = st.text_input( label='Stop Sequences', key='docqna_stops',
 						help=cfg.STOP_SEQUENCE, width='stretch', placeholder='Enter Stops' )
-					
-				
+						
 				# ---------- Max Tokens ------------
 				with resp_c5:
 					set_docqna_tokens = st.slider( label='Max Tokens', min_value=0,
@@ -6612,8 +6534,8 @@ elif mode == 'Document Q&A':
 				
 				# ---------- Reset Settings ------------
 				st.button( label='Reset', key='docqna_response_reset', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'docqna_stream', 'docqna_store', 'docqna_background',
-						'docqna_stops', 'docqna_max_tokens' ) )
+					on_click=reset_state, args=( [ 'docqna_stream', 'docqna_store', 'docqna_background',
+						'docqna_stops', 'docqna_max_tokens' ], ) )
 		
 		# ------------------------------------------------------------------
 		# Expander - System Instructions
@@ -6763,7 +6685,7 @@ elif mode == 'Files':
 	# ------------------------------------------------------------------
 	# Main Chat UI
 	# ------------------------------------------------------------------
-	left, center, right = st.columns( [ 0.05, 0.90, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.95, 0.025 ] )
 	with center:
 		st.subheader( '📚 Files API', help=cfg.FILES_API )
 		st.divider( )
@@ -6772,6 +6694,7 @@ elif mode == 'Files':
 		# Expander — Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# -------- LLM Settings ----------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				llm_c1, llm_c2, llm_c3, llm_c4, llm_c5, llm_c6 = st.columns(
@@ -6827,8 +6750,8 @@ elif mode == 'Files':
 				
 				# ---------- Reset Model ------------
 				st.button( label='Reset', key='reset_files_model', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'files_model', 'files_temperature', 'files_presence_penalty',
-						'files_reasoning', 'files_top_percent', 'files_frequency_penalty' ) )
+					on_click=reset_state, args=( [ 'files_model', 'files_temperature', 'files_presence_penalty',
+						'files_reasoning', 'files_top_percent', 'files_frequency_penalty' ], ) )
 			
 			# -------- Tool Settings ----------
 			with st.expander( label='Tool Settings', icon='🛠️', expanded=False, width='stretch' ):
@@ -6917,8 +6840,8 @@ elif mode == 'Files':
 				
 				# ---------- Store ------------
 				with resp_c3:
-					set_files_store = st.toggle( disabled=True, label='Store', key='files_store', help=cfg.STORE )
-					
+					set_files_store = st.toggle( disabled=True, label='Store', key='files_store',
+						help=cfg.STORE )
 					files_store = st.session_state[ 'files_store' ]
 				
 				# ---------- Max Tokens ------------
@@ -6927,18 +6850,16 @@ elif mode == 'Files':
 						max_value=100000,
 						step=500,
 						help=cfg.MAX_OUTPUT_TOKENS, key='files_max_tokens' )
-					
 					files_tokens = st.session_state[ 'files_max_tokens' ]
 				
 				# ---------- Modalities------------
 				with resp_c5:
 					modality_options = list( files.modality_options )
-					set_files_modalities = st.multiselect( disabled=True, label='Response Modalities',
-						options=modality_options, key='files_modalities',
-						help='Optional. Modality of the response', placeholder='Options' )
-					
+					set_files_modalities = st.multiselect( disabled=True,
+						label='Response Modalities', options=modality_options,
+						key='files_modalities', help='Optional. Modality of the response',
+						placeholder='Options' )
 					files_modalities = [ d.strip( ) for d in set_files_modalities if d.strip( ) ]
-					
 					files_modalities = st.session_state[ 'files_modalities' ]
 				
 				# ---------- Stops ------------
@@ -6947,17 +6868,14 @@ elif mode == 'Files':
 						key='files_stops_input',
 						value=','.join( st.session_state.get( 'files_stops', [ ] ) ),
 						help=cfg.STOP_SEQUENCE, width='stretch', placeholder='Enter Stop Strings' )
-					
-					files_stops = [ d.strip( ) for d in set_files_stops.split( ',' ) if d.strip(
-					
-					) ]
+					files_stops = [ d.strip( ) for d in set_files_stops.split( ',' ) if d.strip( )]
 					st.session_state[ 'files_stops' ] = files_stops
 				
 				# ---------- Reset Reponse ------------
 				st.button( label='Reset', key='reset_files_response', width='stretch', icon='🔄',
-					on_click=reset_state, args=( 'files_stream', 'files_store', 'files_number',
+					on_click=reset_state, args=( [ 'files_stream', 'files_store', 'files_number',
 						'files_stops', 'files_stops_input', 'files_max_tokens',
-						'files_modalities' ) )
+						'files_modalities' ], ) )
 		
 		# ------------------------------------------------------------------
 		# Expander — Files System Instructions
@@ -6984,7 +6902,8 @@ elif mode == 'Files':
 			
 			files_list = st.session_state.get( 'files_table', [ ] )
 			if files_list:
-				file_ids = sorted( row[ 'id' ] for row in files_list if isinstance( row, dict ) and row[ 'id' ].startswith( 'files/' ) )
+				file_ids = sorted( row[ 'id' ] for row in files_list if isinstance(
+					row, dict ) and row[ 'id' ].startswith( 'files/' ) )
 				
 				sel = st.selectbox( label='Select File to Delete', options=file_ids, index=None,
 					placeholder='Options' )
@@ -7040,9 +6959,13 @@ elif mode == 'Files':
 			tmp_path = save_temp( uploaded_file )
 			try:
 				response = files.search( prompt=prompt, filepath=tmp_path,
-					model=st.session_state[ 'files_model' ], temperature=st.session_state.get( 'files_temperature' ),
-					top_p=st.session_state.get( 'files_top_percent' ), max_tokens=st.session_state.get( 'files_max_tokens' ),
-					stops=[ item.strip( ) for item in st.session_state.get( 'files_stops_input', '' ).split( ',' ) if item.strip( ) ],
+					model=st.session_state[ 'files_model' ],
+					temperature=st.session_state.get( 'files_temperature' ),
+					top_p=st.session_state.get( 'files_top_percent' ),
+					max_tokens=st.session_state.get( 'files_max_tokens' ),
+					stops=[ item.strip( ) for item in
+						st.session_state.get( 'files_stops_input', '' ).split( ',' ) if
+						item.strip( ) ],
 					instruct=st.session_state.get( 'files_system_instructions' ) )
 			except Error as exception:
 				st.error( f'File query failed: {exception.info}' )
@@ -7055,7 +6978,7 @@ elif mode == 'Files':
 		
 		# --------  Reset Button
 		st.button( 'Clear Messages', icon='🧹', key='files_clear_messages',
-			on_click=reset_state, args=( 'files_messages', ) )
+			on_click=reset_state, args=( [ 'files_messages', ], ) )
 
 # ======================================================================================
 # FILE SEARCH MODE
@@ -7340,7 +7263,7 @@ elif mode == 'File Search Stores':
 		st.session_state[ 'stores_prompt_id' ] = None
 		st.session_state[ 'clear_instructions' ] = False
 	
-	left, center, right = st.columns( [ 0.05, 0.90, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.950, 0.025 ] )
 	with center:
 		st.subheader( '📦 File Search Stores', help=cfg.VECTORSTORES_API )
 		
@@ -7350,23 +7273,27 @@ elif mode == 'File Search Stores':
 		# Expander — Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# --------- LLM Settings ---------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				model_c1, model_c2, model_c3 = st.columns( [ 0.40, 0.35, 0.25 ], border=True,
 					gap='xxsmall' )
 				
+				# ------- Model ------
 				with model_c1:
 					stores_model = st.selectbox( label='Model', options=list( chat.model_options ),
 						key='stores_model', index=None, placeholder='Options',
 						help=('REQUIRED. Gemini model used to answer questions '
 						      'against the selected File Search Store.') )
 				
+				# ----- -----
 				with model_c2:
 					chat.model = stores_model or chat.model
 					stores_reasoning = st.selectbox( label='Thinking Level',
 						options=list( chat.reasoning_options ), key='stores_reasoning', index=None,
 						placeholder='Options', help=cfg.REASONING )
-				
+
+				# ----- -----
 				with model_c3:
 					stores_number = st.slider( label='Candidates', min_value=1, max_value=8,
 						step=1, disabled=True, key='stores_number',
@@ -7381,20 +7308,24 @@ elif mode == 'File Search Stores':
 					width='stretch' ):
 				inference_c1, inference_c2, inference_c3, inference_c4 = (
 					st.columns( [ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='xxsmall' ))
-				
+
+				# ----- -----
 				with inference_c1:
 					stores_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
 						max_value=2.0, step=0.01, key='stores_temperature', help=cfg.TEMPERATURE )
-				
+
+				# ----- -----
 				with inference_c2:
 					stores_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						step=0.01, key='stores_top_percent', help=cfg.TOP_P )
-				
+
+				# ----- -----
 				with inference_c3:
 					stores_frequency = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, disabled=True, key='stores_frequency_penalty',
 						help=cfg.FREQUENCY_PENALTY )
-				
+
+				# ----- -----
 				with inference_c4:
 					stores_presence = st.slider( label='Presence Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, disabled=True, key='stores_presence_penalty',
@@ -7408,18 +7339,21 @@ elif mode == 'File Search Stores':
 					width='stretch' ):
 				response_c1, response_c2, response_c3 = st.columns( [ 0.40, 0.35, 0.25 ],
 					border=True, gap='xxsmall' )
-				
+
+				# ----- -----
 				with response_c1:
 					stores_max_tokens = st.slider( label='Max Output Tokens', min_value=0,
 						max_value=100000, step=500, key='stores_max_tokens',
 						help=cfg.MAX_OUTPUT_TOKENS )
-				
+
+				# ----- -----
 				with response_c2:
 					stores_format = st.selectbox( label='Response Format',
 						options=list( chat.format_options ), key='stores_response_format',
 						index=None, placeholder='Options',
 						help='Optional Gemini response MIME type.' )
-				
+
+				# ----- -----
 				with response_c3:
 					stores_stream = st.toggle( label='Stream', key='stores_stream',
 						help=cfg.STREAM )
@@ -7454,7 +7388,6 @@ elif mode == 'File Search Stores':
 						try:
 							result = searcher.create( str( new_store_name ).strip( ) )
 							created_name = result.name
-							
 							st.success( f'Created File Search Store: {created_name}' )
 						except Exception as e:
 							exception = Error( e )
@@ -7477,7 +7410,7 @@ elif mode == 'File Search Stores':
 			store_lookup = { identifier: name for name, identifier in store_options }
 			store_ids = list( store_lookup.keys( ) )
 			if not store_ids:
-				reset_state( 'stores_id', 'stores_selected_label' )
+				reset_state( [ 'stores_id', 'stores_selected_label' ] )
 			
 			# ------------------------------------------------------------------
 			# Expander — Retrieve File Search Stores
@@ -7518,15 +7451,13 @@ elif mode == 'File Search Stores':
 									exception = Error( e )
 									exception.module = 'app'
 									exception.cause = ('File Search Store retrieval')
-									exception.method = ('searcher.retrieve( '
-									                    'store_id: str )')
+									exception.method = 'searcher.retrieve( "store_id: str )")'
 									Logger( ).write( exception )
-									st.error( 'retrieve() failed: '
-									          f'{exception.info}' )
+									st.error( "retrieve() failed: f{exception.info}" )
 					
 					with store_action_c2:
-						if st.button( label='Delete File Search Store', icon='❌',
-								key='delete_store', width='stretch' ):
+						if st.button( label='Delete File Search Store',
+										icon='❌', key='delete_store', width='stretch' ):
 							active_store_id = str(
 								st.session_state.get( 'stores_id', '' ) or '' ).strip( )
 							
@@ -7546,7 +7477,7 @@ elif mode == 'File Search Stores':
 									exception.cause = ('File Search Store deletion')
 									exception.method = 'searcher.delete( store_id: str )'
 									Logger( ).write( exception )
-									st.error( f'Delete failed: {exception.info}' )
+									st.error( f'Delete failed: f{exception.info}' )
 				
 				else:
 					st.info( 'No File Search Stores are currently available.' )
@@ -7957,7 +7888,7 @@ elif mode == 'Google Cloud Buckets':
 		st.session_state[ 'bucket_prompt_id' ] = None
 		st.session_state[ 'clear_instructions' ] = False
 	
-	left, center, right = st.columns( [ 0.05, 0.90, 0.05 ] )
+	left, center, right = st.columns( [ 0.025, 0.950, 0.025 ] )
 	with center:
 		st.subheader( '🧊 Google Cloud Buckets', help=cfg.VECTORSTORES_API )
 		
@@ -7967,23 +7898,27 @@ elif mode == 'Google Cloud Buckets':
 		# Expander - Mind Controls
 		# ------------------------------------------------------------------
 		with st.expander( label='Mind Controls', icon='🧠', expanded=False, width='stretch' ):
+			
 			# ------ LLM Settings ---------
 			with st.expander( label='LLM Settings', icon='🧊', expanded=False, width='stretch' ):
 				model_c1, model_c2, model_c3 = st.columns( [ 0.40, 0.35, 0.25 ], border=True,
 					gap='xxsmall' )
-				
+
+				# ----- -----
 				with model_c1:
 					bucket_model = st.selectbox( label='Model', options=list( chat.model_options ),
 						key='bucket_model', index=None, placeholder='Options',
 						help=('REQUIRED. Gemini model used by the Google Cloud '
 						      'Buckets conversational assistant.') )
-				
+
+				# ----- -----
 				with model_c2:
 					chat.model = bucket_model or chat.model
 					bucket_reasoning = st.selectbox( label='Thinking Level',
 						options=list( chat.reasoning_options ), key='bucket_reasoning', index=None,
 						placeholder='Options', help=cfg.REASONING )
-				
+
+				# ----- -----
 				with model_c3:
 					bucket_number = st.slider( label='Candidates', min_value=1, max_value=8,
 						step=1, disabled=True, key='bucket_number', help='Maximum number of candidate '
@@ -7997,20 +7932,24 @@ elif mode == 'Google Cloud Buckets':
 					width='stretch' ):
 				inference_c1, inference_c2, inference_c3, inference_c4 = (
 					st.columns( [ 0.25, 0.25, 0.25, 0.25 ], border=True, gap='xxsmall' ))
-				
+
+				# ----- -----
 				with inference_c1:
 					bucket_temperature = st.slider( disabled=True, label='Temperature', min_value=-2.0,
 						max_value=2.0, step=0.01, key='bucket_temperature', help=cfg.TEMPERATURE )
-				
+
+				# ----- -----
 				with inference_c2:
 					bucket_top_percent = st.slider( disabled=True, label='Top-P', min_value=0.0, max_value=1.0,
 						step=0.01, key='bucket_top_percent', help=cfg.TOP_P )
-				
+
+				# ----- -----
 				with inference_c3:
 					bucket_frequency = st.slider( label='Frequency Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, disabled=True, key='bucket_frequency_penalty',
 						help=cfg.FREQUENCY_PENALTY )
-				
+
+				# ----- -----
 				with inference_c4:
 					bucket_presence = st.slider( label='Presence Penalty', min_value=-2.0,
 						max_value=2.0, step=0.01, disabled=True, key='bucket_presence_penalty',
@@ -8024,18 +7963,21 @@ elif mode == 'Google Cloud Buckets':
 					width='stretch' ):
 				response_c1, response_c2, response_c3 = st.columns( [ 0.40, 0.35, 0.25 ],
 					border=True, gap='xxsmall' )
-				
+
+				# ----- -----
 				with response_c1:
 					bucket_max_tokens = st.slider( label='Max Output Tokens', min_value=0,
 						max_value=100000, step=500, key='bucket_max_tokens',
 						help=cfg.MAX_OUTPUT_TOKENS )
-				
+
+				# ----- -----
 				with response_c2:
 					bucket_format = st.selectbox( label='Response Format',
 						options=list( chat.format_options ), key='bucket_response_format',
 						index=None, placeholder='Options',
 						help='Optional Gemini response MIME type.' )
-				
+
+				# ----- -----
 				with response_c3:
 					bucket_stream = st.toggle( label='Stream', key='bucket_stream',
 						help=cfg.STREAM )
@@ -8097,7 +8039,7 @@ elif mode == 'Google Cloud Buckets':
 			bucket_lookup = { identifier: name for name, identifier in bucket_options }
 			bucket_ids = list( bucket_lookup.keys( ) )
 			if not bucket_ids:
-				reset_state( 'bucket_id', 'bucket_selected_label' )
+				reset_state( [ 'bucket_id', 'bucket_selected_label' ] )
 			# ----------------------------------------------------------
 			# Expander — Retrieve Bucket
 			# ----------------------------------------------------------
@@ -8125,19 +8067,19 @@ elif mode == 'Google Cloud Buckets':
 								st.warning( 'No Cloud Bucket Selected.' )
 							else:
 								try:
-									bucket_result = searcher.retrieve_bucket( active_bucket_id.partition( '/' )[ 0 ] )
+									bucket_result = searcher.retrieve_bucket(
+										active_bucket_id.partition( '/' )[ 0 ] )
+									
 									st.write( 'Name:', bucket_result.name )
 									st.write( 'Location:', bucket_result.location )
 									st.write( 'Storage Class:', bucket_result.storage_class )
-								
 								except Exception as e:
 									exception = Error( e )
 									exception.module = 'app'
 									exception.cause = ('Cloud Bucket retrieval')
 									exception.method = 'searcher.retrieve( bucket: str )'
 									Logger( ).write( exception )
-									st.error( 'retrieve() failed: '
-									          f'{exception.info}' )
+									st.error( "retrieve() failed: f'{exception.info}'" )
 					
 					with action_c2:
 						if st.button( label='Delete Cloud Bucket', icon='❌', key='bucket_delete',
@@ -8150,13 +8092,9 @@ elif mode == 'Google Cloud Buckets':
 							else:
 								try:
 									searcher.delete_bucket( active_bucket_id )
-									
 									st.session_state[ 'bucket_id' ] = ''
-									
 									st.session_state[ 'bucket_selected_label' ] = ''
-									
 									st.success( 'Cloud Bucket deleted.' )
-									
 									st.rerun( )
 								
 								except Exception as e:
