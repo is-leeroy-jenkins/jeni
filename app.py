@@ -4369,6 +4369,64 @@ if 'system_instructions' not in st.session_state:
 st.set_page_config( page_title="Jeni", page_icon=cfg.FAVICON, layout="wide",
 	initial_sidebar_state='collapsed' )
 
+# ----- Glass Theme ------
+st.html("""
+<style>
+/*
+    Shared background:
+    Keep the same gradients on each page shell layer so the header and app
+    content show one continuous background. Adjust these colors and sizes
+    to reuse the effect with another dark palette.
+*/
+html,
+body,
+#root {
+    min-height: 100vh;
+    background:
+        radial-gradient(ellipse 34rem 28rem at 2rem 2rem,
+                        rgba(0, 120, 252, 0.22), transparent 72%),
+        radial-gradient(ellipse 28rem 24rem at 5rem 38rem,
+                        rgba(80, 48, 150, 0.16), transparent 70%),
+        #141414;
+    background-attachment: fixed;
+}
+
+/* Let the shared background remain visible through Streamlit's app canvas. */
+.stApp {
+    background: transparent;
+}
+
+/* Keep the header clear so it does not create a separate horizontal band. */
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+/* Clear the sidebar's outer layer; the inner layer below provides the glass. */
+[data-testid="stSidebar"] {
+    background: transparent;
+}
+
+/*
+    Frosted sidebar surface:
+    Adjust the gradient colors, opacity, blur, and border to tune the glass
+    appearance while keeping sidebar controls legible.
+*/
+[data-testid="stSidebar"] > div:first-child {
+    background: linear-gradient(
+        145deg,
+        rgba(38, 44, 58, 0.68),
+        rgba(17, 20, 28, 0.56)
+    );
+    backdrop-filter: blur(28px) saturate(175%);
+    -webkit-backdrop-filter: blur(28px) saturate(175%);
+    border-right: 1px solid rgba(210, 225, 255, 0.22);
+    box-shadow:
+        inset -1px 0 rgba(255, 255, 255, 0.08),
+        inset 1px 0 rgba(255, 255, 255, 0.04);
+}
+</style>
+""")
+
 st.caption( cfg.APP_SUBTITLE )
 inject_response_css( )
 init_state( )
@@ -4540,6 +4598,7 @@ if mode == 'Text':
 						key='text_number' )
 				st.button( label='Reset', key='text_model_reset', width='stretch',
 					on_click=reset_text_model_settings, icon='🔄' )
+			
 			# --------- Inference Settings
 			with st.expander( label='Inference Settings', icon='🎚️', expanded=False,
 					width='stretch' ):
@@ -4570,6 +4629,7 @@ if mode == 'Text':
 						key='text_presence_penalty' )
 				st.button( label='Reset', key='text_inference_reset', width='stretch',
 					on_click=reset_text_inference_settings, icon='🔄' )
+			
 			# --------- Grounding Settings
 			with st.expander( label='Grounding / Context Settings', icon='🔎', expanded=False,
 					width='stretch' ):
@@ -4599,6 +4659,7 @@ if mode == 'Text':
 						placeholder='https://example.com/page-1;https://example.com/page-2' )
 				st.button( label='Reset', key='reset_text_grounding', width='stretch',
 					on_click=reset_text_grounding_settings, icon='🔄' )
+			
 			# --------- Response Settings
 			with st.expander( label='Output / Response Settings', icon='↔️', expanded=False,
 					width='stretch' ):
